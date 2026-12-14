@@ -1,0 +1,46 @@
+<resources>
+    <string name="app_name">LinkPlan</string>
+
+    <!-- Navigation -->
+    <string name="nav_today">ホーム</string>
+    <string name="nav_calendar">カレンダー</string>
+    <string name="nav_tasks">タスク</string>
+    <string name="nav_notes">メモ</string>
+    <string name="nav_map">マップ</string>
+
+    <!-- Auth -->
+    <string name="auth_tagline">予定・タスク・メモ・マップをひとつに繋ぐ</string>
+    <string name="auth_subtitle">Googleカレンダー・Googleタスク・Googleドライブと双方向同期し、タスクへのメモ紐づけやマップからの予定場所設定までシームレスに管理します。</string>
+    <string name="auth_sign_in_google">Googleアカウントでログイン</string>
+    <string name="auth_signing_in">サインイン中…</string>
+    <string name="auth_sign_out">サインアウト</string>
+
+    <!-- GWS Sync -->
+    <string name="gws_sync_title">Google Workspace 連携</string>
+    <string name="gws_sync_now">今すぐ双方向同期</string>
+    <string name="gws_connect">GWSアカウントを連携</string>
+    <string name="gws_connected">GWS連携済み</string>
+    <string name="gws_not_connected">GWS未連携（タップして連携）</string>
+    <string name="gws_syncing">同期中…</string>
+
+    <!-- Common Actions -->
+    <string name="action_save">保存</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="action_delete">削除</string>
+    <string name="action_edit">編集</string>
+    <string name="action_add">追加</string>
+    <string name="action_link">リンクを追加</string>
+    <string name="action_close">閉じる</string>
+    <string name="action_open_map">マップで開く</string>
+    <string name="action_set_event_location">予定の場所に設定</string>
+    <string name="action_search_places">場所・住所を検索…</string>
+    <string name="action_my_location">現在地</string>
+
+    <!-- Sections & Empty States -->
+    <string name="empty_events_today">この日の予定はありません</string>
+    <string name="empty_tasks">タスクがありません。新しいタスクを作成するか、Googleタスクから読み込みましょう。</string>
+    <string name="empty_notes">メモがありません。新しいメモを作成するか、Googleドライブから読み込みましょう。</string>
+    <string name="empty_places">保存された場所はありません。マップをタップするか検索してピンを追加できます。</string>
+    <string name="linked_items_title">リンクされたアイテム</string>
+    <string name="linked_items_empty">まだ他の予定・タスク・メモ・場所とリンクされていません</string>
+</resources>

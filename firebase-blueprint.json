@@ -1,0 +1,126 @@
+{
+  "entities": {
+    "ScheduleEvent": {
+      "title": "ScheduleEvent",
+      "description": "A calendar event synced with Google Calendar and linkable to tasks, notes, and map places.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Event title (1-200 chars)." },
+        "description": { "type": "string", "description": "Optional event description (0-5000 chars)." },
+        "startEpochMillis": { "type": "integer", "description": "Start timestamp in epoch milliseconds." },
+        "endEpochMillis": { "type": "integer", "description": "End timestamp in epoch milliseconds." },
+        "allDay": { "type": "boolean", "description": "Whether the event spans all day." },
+        "colorKey": { "type": "string", "enum": ["INDIGO", "TEAL", "AMBER", "CORAL", "SLATE"] },
+        "locationName": { "type": "string", "description": "Optional location display name." },
+        "locationAddress": { "type": "string", "description": "Optional formatted street address." },
+        "latitude": { "type": "number", "description": "Optional WGS84 latitude." },
+        "longitude": { "type": "number", "description": "Optional WGS84 longitude." },
+        "placeId": { "type": "string", "description": "Optional linked SavedPlace document ID." },
+        "syncSource": { "type": "string", "enum": ["LOCAL", "GWS_CALENDAR"] },
+        "gwsEventId": { "type": "string", "description": "Optional Google Calendar event ID." },
+        "gwsCalendarId": { "type": "string", "description": "Optional Google Calendar ID (default primary)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "startEpochMillis", "endEpochMillis", "allDay", "colorKey", "syncSource", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "A task item synced with Google Tasks and linkable to notes, calendar events, and map places.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Task title (1-200 chars)." },
+        "notes": { "type": "string", "description": "Optional task notes (0-5000 chars)." },
+        "completed": { "type": "boolean", "description": "Completion state." },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "dueEpochMillis": { "type": "integer", "description": "Optional due date in epoch milliseconds." },
+        "locationName": { "type": "string", "description": "Optional location display name." },
+        "latitude": { "type": "number", "description": "Optional WGS84 latitude." },
+        "longitude": { "type": "number", "description": "Optional WGS84 longitude." },
+        "placeId": { "type": "string", "description": "Optional linked SavedPlace document ID." },
+        "syncSource": { "type": "string", "enum": ["LOCAL", "GWS_TASKS"] },
+        "gwsTaskId": { "type": "string", "description": "Optional Google Tasks item ID." },
+        "gwsTaskListId": { "type": "string", "description": "Optional Google Tasks list ID." },
+        "gwsTaskListTitle": { "type": "string", "description": "Optional Google Tasks list title." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "completed", "priority", "syncSource", "createdAt", "updatedAt"]
+    },
+    "NoteItem": {
+      "title": "NoteItem",
+      "description": "A rich note/memo synced with Google Drive and linkable to tasks, calendar events, and map places.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Note title (1-200 chars)." },
+        "content": { "type": "string", "description": "Note body text (0-50000 chars)." },
+        "pinned": { "type": "boolean", "description": "Pinned to top." },
+        "colorKey": { "type": "string", "enum": ["IVORY", "AMBER", "TEAL", "INDIGO", "CORAL"] },
+        "tags": { "type": "array", "description": "Up to 10 short tags." },
+        "syncSource": { "type": "string", "enum": ["LOCAL", "GWS_DRIVE"] },
+        "gwsFileId": { "type": "string", "description": "Optional Google Drive file ID." },
+        "gwsMimeType": { "type": "string", "description": "Optional Google Drive MIME type." },
+        "gwsWebViewLink": { "type": "string", "description": "Optional Google Drive web view URL." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "content", "pinned", "colorKey", "syncSource", "createdAt", "updatedAt"]
+    },
+    "SavedPlace": {
+      "title": "SavedPlace",
+      "description": "A saved map location pin attachable to calendar events, tasks, and notes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Place display name (1-200 chars)." },
+        "address": { "type": "string", "description": "Place address (0-500 chars)." },
+        "latitude": { "type": "number", "description": "WGS84 latitude (-90..90)." },
+        "longitude": { "type": "number", "description": "WGS84 longitude (-180..180)." },
+        "category": { "type": "string", "enum": ["OFFICE", "MEETING", "CAFE", "HOME", "CUSTOM"] },
+        "memo": { "type": "string", "description": "Optional place notes (0-2000 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "name", "address", "latitude", "longitude", "category", "createdAt", "updatedAt"]
+    },
+    "EntityLink": {
+      "title": "EntityLink",
+      "description": "A bidirectional cross-link connecting any two items across Calendar Events, Tasks, Notes, and Map Places.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "sourceType": { "type": "string", "enum": ["EVENT", "TASK", "NOTE", "PLACE"] },
+        "sourceId": { "type": "string", "description": "Source entity document ID." },
+        "targetType": { "type": "string", "enum": ["EVENT", "TASK", "NOTE", "PLACE"] },
+        "targetId": { "type": "string", "description": "Target entity document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "sourceType", "sourceId", "targetType", "targetId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ScheduleEvent" },
+      "description": "User-owned calendar events synced with Google Calendar."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "User-owned tasks synced with Google Tasks."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/NoteItem" },
+      "description": "User-owned notes synced with Google Drive."
+    },
+    "/users/{userId}/places/{placeId}": {
+      "schema": { "$ref": "#/entities/SavedPlace" },
+      "description": "User-owned saved map places."
+    },
+    "/users/{userId}/links/{linkId}": {
+      "schema": { "$ref": "#/entities/EntityLink" },
+      "description": "User-owned bidirectional links connecting events, tasks, notes, and places."
+    }
+  }
+}

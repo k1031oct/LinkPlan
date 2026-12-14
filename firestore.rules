@@ -1,0 +1,282 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalLat(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= -90 && data[field] <= 90);
+    }
+
+    function isOptionalLng(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= -180 && data[field] <= 180);
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidScheduleEvent(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.startEpochMillis is int && data.startEpochMillis > 0 &&
+        data.endEpochMillis is int && data.endEpochMillis >= data.startEpochMillis &&
+        data.allDay is bool &&
+        data.colorKey is string && data.colorKey in ['INDIGO', 'TEAL', 'AMBER', 'CORAL', 'SLATE'] &&
+        data.syncSource is string && data.syncSource in ['LOCAL', 'GWS_CALENDAR'] &&
+        isOptionalString(data, 'description', 5000) &&
+        isOptionalString(data, 'locationName', 300) &&
+        isOptionalString(data, 'locationAddress', 500) &&
+        isOptionalLat(data, 'latitude') &&
+        isOptionalLng(data, 'longitude') &&
+        isOptionalString(data, 'placeId', 128) &&
+        isOptionalString(data, 'gwsEventId', 256) &&
+        isOptionalString(data, 'gwsCalendarId', 256);
+    }
+
+    function isValidTaskItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.completed is bool &&
+        data.priority is string && data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
+        data.syncSource is string && data.syncSource in ['LOCAL', 'GWS_TASKS'] &&
+        isOptionalString(data, 'notes', 5000) &&
+        (!('dueEpochMillis' in data) || data.dueEpochMillis == null || (data.dueEpochMillis is int && data.dueEpochMillis > 0)) &&
+        isOptionalString(data, 'locationName', 300) &&
+        isOptionalLat(data, 'latitude') &&
+        isOptionalLng(data, 'longitude') &&
+        isOptionalString(data, 'placeId', 128) &&
+        isOptionalString(data, 'gwsTaskId', 256) &&
+        isOptionalString(data, 'gwsTaskListId', 256) &&
+        isOptionalString(data, 'gwsTaskListTitle', 200);
+    }
+
+    function isValidNoteItem(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.content is string && data.content.size() <= 50000 &&
+        data.pinned is bool &&
+        data.colorKey is string && data.colorKey in ['IVORY', 'AMBER', 'TEAL', 'INDIGO', 'CORAL'] &&
+        data.syncSource is string && data.syncSource in ['LOCAL', 'GWS_DRIVE'] &&
+        (!('tags' in data) || data.tags == null || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string))) &&
+        isOptionalString(data, 'gwsFileId', 256) &&
+        isOptionalString(data, 'gwsMimeType', 200) &&
+        isOptionalString(data, 'gwsWebViewLink', 500);
+    }
+
+    function isValidSavedPlace(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.address is string && data.address.size() <= 500 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.category is string && data.category in ['OFFICE', 'MEETING', 'CAFE', 'HOME', 'CUSTOM'] &&
+        isOptionalString(data, 'memo', 2000);
+    }
+
+    function isValidEntityLink(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.sourceType is string && data.sourceType in ['EVENT', 'TASK', 'NOTE', 'PLACE'] &&
+        isValidId(data.sourceId) &&
+        data.targetType is string && data.targetType in ['EVENT', 'TASK', 'NOTE', 'PLACE'] &&
+        isValidId(data.targetId) &&
+        !(data.sourceType == data.targetType && data.sourceId == data.targetId);
+    }
+
+    // --- USER-SCOPED COLLECTIONS ---
+
+    match /users/{userId}/events/{eventId} {
+      allow get: if isOwner(userId) && isValidId(eventId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(eventId) &&
+        isValidScheduleEvent(incoming(), userId) &&
+        incoming().keys().hasAll(['userId', 'title', 'startEpochMillis', 'endEpochMillis', 'allDay', 'colorKey', 'syncSource', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'description', 'startEpochMillis', 'endEpochMillis',
+          'allDay', 'colorKey', 'locationName', 'locationAddress', 'latitude', 'longitude',
+          'placeId', 'syncSource', 'gwsEventId', 'gwsCalendarId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isOwner(userId) &&
+        isValidId(eventId) &&
+        isValidScheduleEvent(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'description', 'startEpochMillis', 'endEpochMillis',
+          'allDay', 'colorKey', 'locationName', 'locationAddress', 'latitude', 'longitude',
+          'placeId', 'syncSource', 'gwsEventId', 'gwsCalendarId', 'createdAt', 'updatedAt'
+        ]) &&
+        (
+          // Action: Edit schedule event or sync metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'startEpochMillis', 'endEpochMillis',
+            'allDay', 'colorKey', 'locationName', 'locationAddress', 'latitude', 'longitude',
+            'placeId', 'syncSource', 'gwsEventId', 'gwsCalendarId', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(eventId);
+    }
+
+    match /users/{userId}/tasks/{taskId} {
+      allow get: if isOwner(userId) && isValidId(taskId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(taskId) &&
+        isValidTaskItem(incoming(), userId) &&
+        incoming().keys().hasAll(['userId', 'title', 'completed', 'priority', 'syncSource', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'notes', 'completed', 'priority', 'dueEpochMillis',
+          'locationName', 'latitude', 'longitude', 'placeId',
+          'syncSource', 'gwsTaskId', 'gwsTaskListId', 'gwsTaskListTitle', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isOwner(userId) &&
+        isValidId(taskId) &&
+        isValidTaskItem(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'notes', 'completed', 'priority', 'dueEpochMillis',
+          'locationName', 'latitude', 'longitude', 'placeId',
+          'syncSource', 'gwsTaskId', 'gwsTaskListId', 'gwsTaskListTitle', 'createdAt', 'updatedAt'
+        ]) &&
+        (
+          // Action: Toggle completion
+          incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+          // Action: Edit task details or GWS sync metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'notes', 'completed', 'priority', 'dueEpochMillis',
+            'locationName', 'latitude', 'longitude', 'placeId',
+            'syncSource', 'gwsTaskId', 'gwsTaskListId', 'gwsTaskListTitle', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(taskId);
+    }
+
+    match /users/{userId}/notes/{noteId} {
+      allow get: if isOwner(userId) && isValidId(noteId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(noteId) &&
+        isValidNoteItem(incoming(), userId) &&
+        incoming().keys().hasAll(['userId', 'title', 'content', 'pinned', 'colorKey', 'syncSource', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'content', 'pinned', 'colorKey', 'tags',
+          'syncSource', 'gwsFileId', 'gwsMimeType', 'gwsWebViewLink', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isOwner(userId) &&
+        isValidId(noteId) &&
+        isValidNoteItem(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'content', 'pinned', 'colorKey', 'tags',
+          'syncSource', 'gwsFileId', 'gwsMimeType', 'gwsWebViewLink', 'createdAt', 'updatedAt'
+        ]) &&
+        (
+          // Action: Toggle pin
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt']) ||
+          // Action: Edit note or GWS Drive sync metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'pinned', 'colorKey', 'tags',
+            'syncSource', 'gwsFileId', 'gwsMimeType', 'gwsWebViewLink', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(noteId);
+    }
+
+    match /users/{userId}/places/{placeId} {
+      allow get: if isOwner(userId) && isValidId(placeId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(placeId) &&
+        isValidSavedPlace(incoming(), userId) &&
+        incoming().keys().hasAll(['userId', 'name', 'address', 'latitude', 'longitude', 'category', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'name', 'address', 'latitude', 'longitude', 'category', 'memo', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidTimestamp(incoming().createdAt) &&
+        isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isOwner(userId) &&
+        isValidId(placeId) &&
+        isValidSavedPlace(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTimestamp(incoming().updatedAt) &&
+        incoming().keys().hasOnly([
+          'userId', 'name', 'address', 'latitude', 'longitude', 'category', 'memo', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'address', 'latitude', 'longitude', 'category', 'memo', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(placeId);
+    }
+
+    match /users/{userId}/links/{linkId} {
+      allow get: if isOwner(userId) && isValidId(linkId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(linkId) &&
+        isValidEntityLink(incoming(), userId) &&
+        incoming().keys().hasAll(['userId', 'sourceType', 'sourceId', 'targetType', 'targetId', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'sourceType', 'sourceId', 'targetType', 'targetId', 'createdAt']) &&
+        isValidTimestamp(incoming().createdAt);
+
+      allow update: if false;
+
+      allow delete: if isOwner(userId) && isValidId(linkId);
+    }
+  }
+}

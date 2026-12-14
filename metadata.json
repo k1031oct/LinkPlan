@@ -1,0 +1,6 @@
+{
+  "name": "LinkPlan",
+  "description": "Google Workspace連携対応のカレンダー・メモ・タスク・マップ統合スケジュール管理アプリ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

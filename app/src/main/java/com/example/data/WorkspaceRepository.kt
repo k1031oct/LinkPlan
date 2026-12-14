@@ -1,0 +1,518 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.example.model.EntityLink
+import com.example.model.EntityType
+import com.example.model.NoteItem
+import com.example.model.PlaceCategory
+import com.example.model.SavedPlace
+import com.example.model.ScheduleEvent
+import com.example.model.SyncSource
+import com.example.model.TaskItem
+import com.example.model.TaskPriority
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class WorkspaceRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(expectedUserId: String? = null): String {
+        val uid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Googleアカウントでのサインインが必要です。")
+        if (expectedUserId != null) {
+            check(uid == expectedUserId) { "アカウントが切り替わったため操作を中断しました。" }
+        }
+        return uid
+    }
+
+    private fun userDoc(uid: String) = db.collection("users").document(uid)
+
+    // --- REALTIME OBSERVATION STREAMS ---
+
+    fun observeEvents(userId: String): Flow<List<ScheduleEvent>> =
+        observeUserCollection(
+            userId = userId,
+            collectionName = "events",
+            clazz = ScheduleEvent::class.java
+        ).map { list -> list.sortedBy { it.startEpochMillis } }
+
+    fun observeTasks(userId: String): Flow<List<TaskItem>> =
+        observeUserCollection(
+            userId = userId,
+            collectionName = "tasks",
+            clazz = TaskItem::class.java
+        ).map { list ->
+            list.sortedWith(
+                compareBy<TaskItem> { it.completed }
+                    .thenBy { it.dueEpochMillis ?: Long.MAX_VALUE }
+                    .thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            )
+        }
+
+    fun observeNotes(userId: String): Flow<List<NoteItem>> =
+        observeUserCollection(
+            userId = userId,
+            collectionName = "notes",
+            clazz = NoteItem::class.java
+        ).map { list ->
+            list.sortedWith(
+                compareByDescending<NoteItem> { it.pinned }
+                    .thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+            )
+        }
+
+    fun observePlaces(userId: String): Flow<List<SavedPlace>> =
+        observeUserCollection(
+            userId = userId,
+            collectionName = "places",
+            clazz = SavedPlace::class.java
+        ).map { list ->
+            list.sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+        }
+
+    fun observeLinks(userId: String): Flow<List<EntityLink>> =
+        observeUserCollection(
+            userId = userId,
+            collectionName = "links",
+            clazz = EntityLink::class.java
+        )
+
+    private fun <T> observeUserCollection(
+        userId: String,
+        collectionName: String,
+        clazz: Class<T>
+    ): Flow<List<T>> = flow {
+        val uid = requireUserId(userId)
+        val path = "users/$uid/$collectionName"
+        emitAll(
+            userDoc(uid).collection(collectionName)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    // --- SCHEDULE EVENTS CRUD ---
+
+    suspend fun saveEvent(userId: String, event: ScheduleEvent): Result<String> {
+        val uid = auth.currentUser?.uid
+        var docPath = "users/${uid ?: "unauthenticated"}/events"
+        return try {
+            val activeUid = requireUserId(userId)
+            val safeTitle = event.title.trim().take(200)
+            require(safeTitle.isNotEmpty()) { "予定タイトルを入力してください。" }
+            val safeStart = event.startEpochMillis.coerceAtLeast(1L)
+            val safeEnd = event.endEpochMillis.coerceAtLeast(safeStart)
+            val safeColor = event.colorKey.takeIf { it in ALLOWED_EVENT_COLORS } ?: "INDIGO"
+            val safeSource = event.syncSource.takeIf { it in setOf(SyncSource.LOCAL.wireValue, SyncSource.GWS_CALENDAR.wireValue) }
+                ?: SyncSource.LOCAL.wireValue
+
+            val col = userDoc(activeUid).collection("events")
+            val isNew = event.id.isBlank()
+            val docRef = if (isNew) col.document() else col.document(event.id)
+            docPath = docRef.path
+
+            val optionalFields = buildMap<String, Any?> {
+                put("description", event.description?.trim()?.take(5000)?.takeIf { it.isNotEmpty() })
+                put("locationName", event.locationName?.trim()?.take(300)?.takeIf { it.isNotEmpty() })
+                put("locationAddress", event.locationAddress?.trim()?.take(500)?.takeIf { it.isNotEmpty() })
+                put("latitude", event.latitude?.coerceIn(-90.0, 90.0))
+                put("longitude", event.longitude?.coerceIn(-180.0, 180.0))
+                put("placeId", event.placeId?.trim()?.take(128)?.takeIf { it.isNotEmpty() })
+                put("gwsEventId", event.gwsEventId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+                put("gwsCalendarId", event.gwsCalendarId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+            }
+
+            if (isNew) {
+                val payload = buildMap<String, Any> {
+                    put("userId", activeUid)
+                    put("title", safeTitle)
+                    put("startEpochMillis", safeStart)
+                    put("endEpochMillis", safeEnd)
+                    put("allDay", event.allDay)
+                    put("colorKey", safeColor)
+                    put("syncSource", safeSource)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                    optionalFields.filterValues { it != null }.forEach { (k, v) -> put(k, v!!) }
+                }
+                docRef.set(payload).await()
+            } else {
+                val updatePayload = buildMap<String, Any?> {
+                    put("title", safeTitle)
+                    put("startEpochMillis", safeStart)
+                    put("endEpochMillis", safeEnd)
+                    put("allDay", event.allDay)
+                    put("colorKey", safeColor)
+                    put("syncSource", safeSource)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                    optionalFields.forEach { (k, v) -> put(k, v) }
+                }
+                docRef.update(updatePayload).await()
+            }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (event.id.isBlank()) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun attachPlaceToEvent(userId: String, eventId: String, place: SavedPlace): Result<Unit> {
+        var docPath = "users/$userId/events/$eventId"
+        return try {
+            val activeUid = requireUserId(userId)
+            require(eventId.isNotBlank())
+            val docRef = userDoc(activeUid).collection("events").document(eventId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "locationName" to place.name.take(300),
+                    "locationAddress" to place.address.take(500),
+                    "latitude" to place.latitude.coerceIn(-90.0, 90.0),
+                    "longitude" to place.longitude.coerceIn(-180.0, 180.0),
+                    "placeId" to place.id.takeIf { it.isNotBlank() },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteEvent(userId: String, eventId: String): Result<Unit> =
+        deleteDocument(userId, "events", eventId)
+
+    // --- TASKS CRUD ---
+
+    suspend fun saveTask(userId: String, task: TaskItem): Result<String> {
+        val uid = auth.currentUser?.uid
+        var docPath = "users/${uid ?: "unauthenticated"}/tasks"
+        return try {
+            val activeUid = requireUserId(userId)
+            val safeTitle = task.title.trim().take(200)
+            require(safeTitle.isNotEmpty()) { "タスク名を入力してください。" }
+            val safePriority = TaskPriority.fromWire(task.priority).wireValue
+            val safeSource = task.syncSource.takeIf { it in setOf(SyncSource.LOCAL.wireValue, SyncSource.GWS_TASKS.wireValue) }
+                ?: SyncSource.LOCAL.wireValue
+
+            val col = userDoc(activeUid).collection("tasks")
+            val isNew = task.id.isBlank()
+            val docRef = if (isNew) col.document() else col.document(task.id)
+            docPath = docRef.path
+
+            val optionalFields = buildMap<String, Any?> {
+                put("notes", task.notes?.trim()?.take(5000)?.takeIf { it.isNotEmpty() })
+                put("dueEpochMillis", task.dueEpochMillis?.takeIf { it > 0L })
+                put("locationName", task.locationName?.trim()?.take(300)?.takeIf { it.isNotEmpty() })
+                put("latitude", task.latitude?.coerceIn(-90.0, 90.0))
+                put("longitude", task.longitude?.coerceIn(-180.0, 180.0))
+                put("placeId", task.placeId?.trim()?.take(128)?.takeIf { it.isNotEmpty() })
+                put("gwsTaskId", task.gwsTaskId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+                put("gwsTaskListId", task.gwsTaskListId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+                put("gwsTaskListTitle", task.gwsTaskListTitle?.trim()?.take(200)?.takeIf { it.isNotEmpty() })
+            }
+
+            if (isNew) {
+                val payload = buildMap<String, Any> {
+                    put("userId", activeUid)
+                    put("title", safeTitle)
+                    put("completed", task.completed)
+                    put("priority", safePriority)
+                    put("syncSource", safeSource)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                    optionalFields.filterValues { it != null }.forEach { (k, v) -> put(k, v!!) }
+                }
+                docRef.set(payload).await()
+            } else {
+                val updatePayload = buildMap<String, Any?> {
+                    put("title", safeTitle)
+                    put("completed", task.completed)
+                    put("priority", safePriority)
+                    put("syncSource", safeSource)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                    optionalFields.forEach { (k, v) -> put(k, v) }
+                }
+                docRef.update(updatePayload).await()
+            }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (task.id.isBlank()) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleTaskCompleted(userId: String, taskId: String, completed: Boolean): Result<Unit> {
+        var docPath = "users/$userId/tasks/$taskId"
+        return try {
+            val activeUid = requireUserId(userId)
+            val docRef = userDoc(activeUid).collection("tasks").document(taskId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "completed" to completed,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTask(userId: String, taskId: String): Result<Unit> =
+        deleteDocument(userId, "tasks", taskId)
+
+    // --- NOTES CRUD ---
+
+    suspend fun saveNote(userId: String, note: NoteItem): Result<String> {
+        val uid = auth.currentUser?.uid
+        var docPath = "users/${uid ?: "unauthenticated"}/notes"
+        return try {
+            val activeUid = requireUserId(userId)
+            val safeTitle = note.title.trim().take(200)
+            require(safeTitle.isNotEmpty()) { "メモのタイトルを入力してください。" }
+            val safeContent = note.content.take(50_000)
+            val safeColor = note.colorKey.takeIf { it in ALLOWED_NOTE_COLORS } ?: "IVORY"
+            val safeSource = note.syncSource.takeIf { it in setOf(SyncSource.LOCAL.wireValue, SyncSource.GWS_DRIVE.wireValue) }
+                ?: SyncSource.LOCAL.wireValue
+            val safeTags = note.tags.mapNotNull { it.trim().take(32).takeIf { t -> t.isNotEmpty() } }.distinct().take(10)
+
+            val col = userDoc(activeUid).collection("notes")
+            val isNew = note.id.isBlank()
+            val docRef = if (isNew) col.document() else col.document(note.id)
+            docPath = docRef.path
+
+            val optionalFields = buildMap<String, Any?> {
+                put("tags", safeTags)
+                put("gwsFileId", note.gwsFileId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+                put("gwsMimeType", note.gwsMimeType?.trim()?.take(200)?.takeIf { it.isNotEmpty() })
+                put("gwsWebViewLink", note.gwsWebViewLink?.trim()?.take(500)?.takeIf { it.isNotEmpty() })
+            }
+
+            if (isNew) {
+                val payload = buildMap<String, Any> {
+                    put("userId", activeUid)
+                    put("title", safeTitle)
+                    put("content", safeContent)
+                    put("pinned", note.pinned)
+                    put("colorKey", safeColor)
+                    put("syncSource", safeSource)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                    optionalFields.filterValues { it != null }.forEach { (k, v) -> put(k, v!!) }
+                }
+                docRef.set(payload).await()
+            } else {
+                val updatePayload = buildMap<String, Any?> {
+                    put("title", safeTitle)
+                    put("content", safeContent)
+                    put("pinned", note.pinned)
+                    put("colorKey", safeColor)
+                    put("syncSource", safeSource)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                    optionalFields.forEach { (k, v) -> put(k, v) }
+                }
+                docRef.update(updatePayload).await()
+            }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (note.id.isBlank()) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleNotePinned(userId: String, noteId: String, pinned: Boolean): Result<Unit> {
+        var docPath = "users/$userId/notes/$noteId"
+        return try {
+            val activeUid = requireUserId(userId)
+            val docRef = userDoc(activeUid).collection("notes").document(noteId)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "pinned" to pinned,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNote(userId: String, noteId: String): Result<Unit> =
+        deleteDocument(userId, "notes", noteId)
+
+    // --- SAVED PLACES CRUD ---
+
+    suspend fun savePlace(userId: String, place: SavedPlace): Result<String> {
+        val uid = auth.currentUser?.uid
+        var docPath = "users/${uid ?: "unauthenticated"}/places"
+        return try {
+            val activeUid = requireUserId(userId)
+            val safeName = place.name.trim().take(200)
+            require(safeName.isNotEmpty()) { "場所の名前を入力してください。" }
+            val safeAddress = place.address.trim().take(500)
+            val safeLat = place.latitude.coerceIn(-90.0, 90.0)
+            val safeLng = place.longitude.coerceIn(-180.0, 180.0)
+            val safeCategory = PlaceCategory.fromWire(place.category).wireValue
+            val safeMemo = place.memo?.trim()?.take(2000)?.takeIf { it.isNotEmpty() }
+
+            val col = userDoc(activeUid).collection("places")
+            val isNew = place.id.isBlank()
+            val docRef = if (isNew) col.document() else col.document(place.id)
+            docPath = docRef.path
+
+            if (isNew) {
+                val payload = buildMap<String, Any> {
+                    put("userId", activeUid)
+                    put("name", safeName)
+                    put("address", safeAddress)
+                    put("latitude", safeLat)
+                    put("longitude", safeLng)
+                    put("category", safeCategory)
+                    if (safeMemo != null) put("memo", safeMemo)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "name" to safeName,
+                        "address" to safeAddress,
+                        "latitude" to safeLat,
+                        "longitude" to safeLng,
+                        "category" to safeCategory,
+                        "memo" to safeMemo,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (place.id.isBlank()) OperationType.CREATE else OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePlace(userId: String, placeId: String): Result<Unit> =
+        deleteDocument(userId, "places", placeId)
+
+    // --- SEAMLESS CROSS-LINKING GRAPH CRUD ---
+
+    suspend fun createLink(
+        userId: String,
+        sourceType: EntityType,
+        sourceId: String,
+        targetType: EntityType,
+        targetId: String
+    ): Result<String> {
+        var docPath = "users/$userId/links"
+        return try {
+            val activeUid = requireUserId(userId)
+            require(sourceId.isNotBlank() && targetId.isNotBlank()) { "リンク先IDが不正です。" }
+            require(!(sourceType == targetType && sourceId == targetId)) { "同じアイテム同士はリンクできません。" }
+            val (first, second) = EntityLink.canonicalEndpoints(sourceType, sourceId, targetType, targetId)
+            val linkId = EntityLink.buildDocId(sourceType, sourceId, targetType, targetId)
+            val docRef = userDoc(activeUid).collection("links").document(linkId)
+            docPath = docRef.path
+            val payload = mapOf(
+                "userId" to activeUid,
+                "sourceType" to first.first.wireValue,
+                "sourceId" to first.second,
+                "targetType" to second.first.wireValue,
+                "targetId" to second.second,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(linkId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLink(userId: String, linkId: String): Result<Unit> =
+        deleteDocument(userId, "links", linkId)
+
+    private suspend fun deleteDocument(
+        userId: String,
+        collectionName: String,
+        docId: String
+    ): Result<Unit> {
+        var docPath = "users/$userId/$collectionName/$docId"
+        return try {
+            val activeUid = requireUserId(userId)
+            require(docId.isNotBlank())
+            val docRef = userDoc(activeUid).collection(collectionName).document(docId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private val ALLOWED_EVENT_COLORS = setOf("INDIGO", "TEAL", "AMBER", "CORAL", "SLATE")
+        private val ALLOWED_NOTE_COLORS = setOf("IVORY", "AMBER", "TEAL", "INDIGO", "CORAL")
+    }
+}
