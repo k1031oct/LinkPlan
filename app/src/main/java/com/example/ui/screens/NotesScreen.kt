@@ -306,7 +306,13 @@ fun NotesScreen(
             searchActive -> {
                 if (searchHits.isEmpty()) {
                     item(key = "empty_search") {
-                        EmptyStateCard(title = "一致する資料がありません", subtitle = "検索対象はLinkPlanフォルダ内と取り込んだ資料のみです。", modifier = Modifier.fillMaxWidth())
+                        EmptyStateCard(
+                            icon = Icons.Filled.Search,
+                            accentColor = lpColors.noteAccent,
+                            title = "一致する資料がありません",
+                            subtitle = "検索対象はLinkPlanフォルダ内と取り込んだ資料のみです。",
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 } else {
                     items(searchHits, key = { "hit_${it.note.id}" }) { hit ->
@@ -331,6 +337,8 @@ fun NotesScreen(
                 if (importedList.isEmpty()) {
                     item(key = "empty_imported") {
                         EmptyStateCard(
+                            icon = Icons.Filled.FolderOpen,
+                            accentColor = lpColors.noteAccent,
                             title = "取り込んだ資料はまだありません",
                             subtitle = "「Driveからファイルを取り込む」を使うと、元のDriveフォルダを動かさずにリンクやプレビューができます。",
                             modifier = Modifier.fillMaxWidth()
@@ -390,6 +398,8 @@ fun NotesScreen(
                 if (directoryListing.subfolders.isEmpty() && directoryListing.files.isEmpty()) {
                     item(key = "empty_dir") {
                         EmptyStateCard(
+                            icon = Icons.Filled.FolderOpen,
+                            accentColor = lpColors.noteAccent,
                             title = if (workspaceState.filterCategory == NoteFilterCategory.ALL) "このフォルダは空です" else "${workspaceState.filterCategory.displayLabel}はまだありません",
                             subtitle = "「新規フォルダ」や「資料を追加・作成」からGoogleドキュメント、Markdown、写真、PDFを追加できます。",
                             modifier = Modifier.fillMaxWidth()

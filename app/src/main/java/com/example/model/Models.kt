@@ -473,6 +473,10 @@ data class NoteItem(
         get() = DriveMetaCodec.isV2DriveEntry(this)
 
     @get:Exclude
+    val isV2Folder: Boolean
+        get() = DriveMetaCodec.isV2Folder(this)
+
+    @get:Exclude
     val fileMeta: DriveFileMeta?
         get() = if (isBinaryMedia) NoteFileMetaCodec.decode(content) else null
 
