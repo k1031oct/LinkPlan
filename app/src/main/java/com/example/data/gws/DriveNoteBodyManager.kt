@@ -13,8 +13,6 @@ import com.example.model.SyncSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import retrofit2.HttpException
 
 sealed interface NoteBodyLoadState {
@@ -207,17 +205,21 @@ class DriveNoteBodyManager(
             val isCreating = existingFileId == null
             val existingKind = noteDraft.v2Meta?.kind ?: DriveEntryKind.MANAGED_FILE
             val existingParent = noteDraft.v2Meta?.parentFolderId ?: targetFolderId
-            val metadataJson = JSONObject().apply {
-                put("name", fileName)
+            val metadataJson = GwsApiFactory.encodeDriveMetadataJson(
                 if (isCreating) {
-                    put("mimeType", targetMime)
-                    put("parents", JSONArray(listOf(targetFolderId)))
-                    put("appProperties", JSONObject().apply {
-                        put(DriveFolderTreeLogic.APP_PROP_ROLE, DriveFolderTreeLogic.ROLE_FILE)
-                        put(DriveFolderTreeLogic.APP_PROP_SCHEMA, "2")
-                    })
+                    GwsDriveFileDto(
+                        name = fileName,
+                        mimeType = targetMime,
+                        parents = listOf(targetFolderId),
+                        appProperties = mapOf(
+                            DriveFolderTreeLogic.APP_PROP_ROLE to DriveFolderTreeLogic.ROLE_FILE,
+                            DriveFolderTreeLogic.APP_PROP_SCHEMA to "2"
+                        )
+                    )
+                } else {
+                    GwsDriveFileDto(name = fileName)
                 }
-            }.toString()
+            )
 
             val bodyBytes = uploadContent.toByteArray(Charsets.UTF_8)
             val multipart = GwsApiFactory.buildDriveMultipartRelatedBody(metadataJson, mediaContentType, bodyBytes)

@@ -17,8 +17,6 @@ import com.example.model.RootFolderStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import retrofit2.HttpException
 import java.io.File
 
@@ -476,16 +474,18 @@ class LinkPlanDriveRepository(
                 null
             }
             val savedDto = reusedDto ?: run {
-                val metadataJson = JSONObject().apply {
-                    put("name", fileName)
-                    put("mimeType", mimeType)
-                    put("parents", JSONArray(listOf(parentFolderId)))
-                    put("appProperties", JSONObject().apply {
-                        put(DriveFolderTreeLogic.APP_PROP_ROLE, DriveFolderTreeLogic.ROLE_FILE)
-                        put(DriveFolderTreeLogic.APP_PROP_SCHEMA, "2")
-                        if (uploadId.isNotBlank()) put("linkplanUploadId", uploadId)
-                    })
-                }.toString()
+                val metadataJson = GwsApiFactory.encodeDriveMetadataJson(
+                    GwsDriveFileDto(
+                        name = fileName,
+                        mimeType = mimeType,
+                        parents = listOf(parentFolderId),
+                        appProperties = buildMap {
+                            put(DriveFolderTreeLogic.APP_PROP_ROLE, DriveFolderTreeLogic.ROLE_FILE)
+                            put(DriveFolderTreeLogic.APP_PROP_SCHEMA, "2")
+                            if (uploadId.isNotBlank()) put("linkplanUploadId", uploadId)
+                        }
+                    )
+                )
                 val multipart = GwsApiFactory.buildDriveMultipartRelatedBody(metadataJson, mimeType, bytes)
                 driveApi.createMultipartFile(authHeader = auth, body = multipart)
             }

@@ -18,6 +18,8 @@ android {
     targetSdk = 36
     versionCode = 12
     versionName = "2.0"
+    manifestPlaceholders["MAPS_API_KEY"] =
+      providers.environmentVariable("MAPS_API_KEY").orElse("YOUR_GOOGLE_MAPS_API_KEY").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

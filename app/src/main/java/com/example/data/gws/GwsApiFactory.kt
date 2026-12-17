@@ -53,6 +53,9 @@ object GwsApiFactory {
 
     fun bearer(accessToken: String): String = "Bearer $accessToken"
 
+    fun encodeDriveMetadataJson(metadata: GwsDriveFileDto): String =
+        moshi.adapter(GwsDriveFileDto::class.java).toJson(metadata)
+
     fun buildDriveMultipartRelatedBody(
         metadataJson: String,
         mediaContentType: String,
