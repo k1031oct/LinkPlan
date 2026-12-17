@@ -18,10 +18,12 @@ sealed interface GwsAuthResult {
 }
 
 object GwsAuthManager {
+    const val DRIVE_FILE_SCOPE_URI = "https://www.googleapis.com/auth/drive.file"
+
     val WORKSPACE_SCOPES: List<Scope> = listOf(
         Scope("https://www.googleapis.com/auth/calendar"),
         Scope("https://www.googleapis.com/auth/tasks"),
-        Scope("https://www.googleapis.com/auth/drive")
+        Scope(DRIVE_FILE_SCOPE_URI)
     )
 
     suspend fun requestWorkspaceAuthorization(activity: Activity): GwsAuthResult {

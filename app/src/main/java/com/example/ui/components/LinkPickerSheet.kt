@@ -102,14 +102,18 @@ fun LinkPickerSheet(
                     subtitle = if (it.completed) "完了済み" else "優先度: ${it.priorityEnum.displayLabel}"
                 )
             }
-            EntityType.NOTE -> snapshot.notes.map {
-                LinkCandidate(
-                    type = EntityType.NOTE,
-                    id = it.id,
-                    title = it.title,
-                    subtitle = "${it.noteFormat.displayLabel}・${it.plainPreviewText(48).ifBlank { "メモ" }}"
-                )
-            }
+            EntityType.NOTE -> snapshot.notes
+                .filter { com.example.model.DriveMetaCodec.isV2File(it) }
+                .map {
+                    val v2 = it.v2Meta
+                    val kindTag = if (v2?.isImported == true) "取り込んだ資料" else it.noteFormat.displayLabel
+                    LinkCandidate(
+                        type = EntityType.NOTE,
+                        id = it.id,
+                        title = it.title,
+                        subtitle = "$kindTag・${it.plainPreviewText(48)}"
+                    )
+                }
             EntityType.PLACE -> snapshot.places.map {
                 LinkCandidate(
                     type = EntityType.PLACE,

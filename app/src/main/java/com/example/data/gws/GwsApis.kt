@@ -249,95 +249,36 @@ data class GwsDriveFilesResponse(
     @Json(name = "nextPageToken") val nextPageToken: String? = null
 )
 
-@JsonClass(generateAdapter = true)
-data class GwsSharedDriveDto(
-    @Json(name = "id") val id: String? = null,
-    @Json(name = "name") val name: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class GwsSharedDrivesResponse(
-    @Json(name = "drives") val drives: List<GwsSharedDriveDto>? = null,
-    @Json(name = "nextPageToken") val nextPageToken: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class GwsDriveStartPageTokenResponse(
-    @Json(name = "startPageToken") val startPageToken: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class GwsDriveChangeDto(
-    @Json(name = "fileId") val fileId: String? = null,
-    @Json(name = "removed") val removed: Boolean? = null,
-    @Json(name = "file") val file: GwsDriveFileDto? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class GwsDriveChangesResponse(
-    @Json(name = "nextPageToken") val nextPageToken: String? = null,
-    @Json(name = "newStartPageToken") val newStartPageToken: String? = null,
-    @Json(name = "changes") val changes: List<GwsDriveChangeDto>? = null
-)
-
 interface GoogleDriveApi {
-    @GET("drive/v3/changes/startPageToken")
-    suspend fun getStartPageToken(
-        @Header("Authorization") authHeader: String,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true
-    ): GwsDriveStartPageTokenResponse
-
-    @GET("drive/v3/changes")
-    suspend fun listChanges(
-        @Header("Authorization") authHeader: String,
-        @Query("pageToken") pageToken: String,
-        @Query("spaces") spaces: String = "drive",
-        @Query("includeRemoved") includeRemoved: Boolean = true,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
-        @Query("includeItemsFromAllDrives") includeItemsFromAllDrives: Boolean = true,
-        @Query("pageSize") pageSize: Int = 100,
-        @Query("fields") fields: String = DRIVE_CHANGES_FIELDS
-    ): GwsDriveChangesResponse
     @GET("drive/v3/files")
     suspend fun listFiles(
         @Header("Authorization") authHeader: String,
         @Query("q") query: String,
         @Query("fields") fields: String = DRIVE_LIST_FIELDS,
         @Query("orderBy") orderBy: String = "modifiedTime desc",
-        @Query("pageSize") pageSize: Int = 25,
-        @Query("pageToken") pageToken: String? = null,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
-        @Query("includeItemsFromAllDrives") includeItemsFromAllDrives: Boolean = true
+        @Query("pageSize") pageSize: Int = 50,
+        @Query("pageToken") pageToken: String? = null
     ): GwsDriveFilesResponse
 
     @GET("drive/v3/files/{fileId}")
     suspend fun getFileMetadata(
         @Header("Authorization") authHeader: String,
         @Path("fileId") fileId: String,
-        @Query("fields") fields: String = DRIVE_SINGLE_FILE_FIELDS,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true
+        @Query("fields") fields: String = DRIVE_SINGLE_FILE_FIELDS
     ): GwsDriveFileDto
 
     @POST("drive/v3/files")
     suspend fun createMetadataFile(
         @Header("Authorization") authHeader: String,
         @Query("fields") fields: String = DRIVE_SINGLE_FILE_FIELDS,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
         @Body metadata: GwsDriveFileDto
     ): GwsDriveFileDto
-
-    @GET("drive/v3/drives")
-    suspend fun listSharedDrives(
-        @Header("Authorization") authHeader: String,
-        @Query("pageSize") pageSize: Int = 20
-    ): GwsSharedDrivesResponse
 
     @GET("drive/v3/files/{fileId}")
     suspend fun downloadFileMedia(
         @Header("Authorization") authHeader: String,
         @Path("fileId") fileId: String,
-        @Query("alt") alt: String = "media",
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true
+        @Query("alt") alt: String = "media"
     ): ResponseBody
 
     @GET("drive/v3/files/{fileId}/export")
@@ -352,7 +293,6 @@ interface GoogleDriveApi {
         @Header("Authorization") authHeader: String,
         @Query("uploadType") uploadType: String = "multipart",
         @Query("fields") fields: String = DRIVE_SINGLE_FILE_FIELDS,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
         @Body body: RequestBody
     ): GwsDriveFileDto
 
@@ -362,7 +302,6 @@ interface GoogleDriveApi {
         @Path("fileId") fileId: String,
         @Query("uploadType") uploadType: String = "multipart",
         @Query("fields") fields: String = DRIVE_SINGLE_FILE_FIELDS,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
         @Body body: RequestBody
     ): GwsDriveFileDto
 
@@ -370,7 +309,9 @@ interface GoogleDriveApi {
     suspend fun updateFileMetadata(
         @Header("Authorization") authHeader: String,
         @Path("fileId") fileId: String,
-        @Query("supportsAllDrives") supportsAllDrives: Boolean = true,
+        @Query("addParents") addParents: String? = null,
+        @Query("removeParents") removeParents: String? = null,
+        @Query("fields") fields: String = DRIVE_SINGLE_FILE_FIELDS,
         @Body metadata: GwsDriveFileDto
     ): GwsDriveFileDto
 
@@ -379,7 +320,5 @@ interface GoogleDriveApi {
             "id,name,mimeType,webViewLink,modifiedTime,size,thumbnailLink,parents,trashed,capabilities(canAddChildren,canEdit),appProperties"
         const val DRIVE_LIST_FIELDS =
             "nextPageToken,files($DRIVE_SINGLE_FILE_FIELDS)"
-        const val DRIVE_CHANGES_FIELDS =
-            "nextPageToken,newStartPageToken,changes(fileId,removed,file($DRIVE_SINGLE_FILE_FIELDS))"
     }
 }

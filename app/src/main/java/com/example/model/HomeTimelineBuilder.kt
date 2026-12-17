@@ -709,7 +709,8 @@ object HomeTimelineBuilder {
     }
 
     private fun noteTimestampMillis(note: NoteItem): Long =
-        note.fileMeta?.modifiedEpochMillis
+        note.v2Meta?.modifiedEpochMillis
+            ?: note.fileMeta?.modifiedEpochMillis
             ?: (note.updatedAt ?: note.createdAt)?.toDate()?.time
             ?: 0L
 

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.model.DriveMetaCodec
 import com.example.model.EntityLink
 import com.example.model.EntityType
 import com.example.model.EventMetaCodec
@@ -35,10 +36,26 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+interface NoteMetadataPersistence {
+    suspend fun saveNote(
+        userId: String,
+        note: NoteItem,
+        createWithExplicitId: Boolean = false
+    ): Result<String>
+
+    suspend fun deleteNote(userId: String, noteId: String): Result<Unit>
+
+    suspend fun applyNotesDiffBatch(
+        userId: String,
+        upserts: List<Pair<NoteItem, Boolean>>,
+        deleteIds: List<String>
+    ): Result<Int>
+}
+
 class WorkspaceRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : NoteMetadataPersistence {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -519,33 +536,39 @@ class WorkspaceRepository(
 
     // --- NOTES CRUD ---
 
-    suspend fun saveNote(
+    override suspend fun saveNote(
         userId: String,
         note: NoteItem,
-        createWithExplicitId: Boolean = false
+        createWithExplicitId: Boolean
     ): Result<String> {
+        val cleanNote = when (val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(note)) {
+            is com.example.model.FirestoreNoteWriteDecision.Allow -> decision.note
+            is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote -> {
+                return Result.failure(IllegalStateException(decision.reason))
+            }
+        }
         val uid = auth.currentUser?.uid
         var docPath = "users/${uid ?: "unauthenticated"}/notes"
         return try {
             val activeUid = requireUserId(userId)
-            val safeTitle = note.title.trim().take(200)
+            val safeTitle = cleanNote.title.trim().take(200)
             require(safeTitle.isNotEmpty()) { "メモのタイトルを入力してください。" }
-            val safeContent = note.content.take(50_000)
-            val safeColor = note.colorKey.takeIf { it in ALLOWED_NOTE_COLORS } ?: "IVORY"
-            val safeSource = note.syncSource.takeIf { it in setOf(SyncSource.LOCAL.wireValue, SyncSource.GWS_DRIVE.wireValue) }
+            val safeContent = cleanNote.content.take(50_000)
+            val safeColor = cleanNote.colorKey.takeIf { it in ALLOWED_NOTE_COLORS } ?: "IVORY"
+            val safeSource = cleanNote.syncSource.takeIf { it in setOf(SyncSource.LOCAL.wireValue, SyncSource.GWS_DRIVE.wireValue) }
                 ?: SyncSource.LOCAL.wireValue
-            val safeTags = note.tags.mapNotNull { it.trim().take(32).takeIf { t -> t.isNotEmpty() } }.distinct().take(10)
+            val safeTags = cleanNote.tags.mapNotNull { it.trim().take(32).takeIf { t -> t.isNotEmpty() } }.distinct().take(10)
 
             val col = userDoc(activeUid).collection("notes")
-            val isCreate = note.id.isBlank() || createWithExplicitId
-            val docRef = if (note.id.isBlank()) col.document() else col.document(note.id)
+            val isCreate = cleanNote.id.isBlank() || createWithExplicitId
+            val docRef = if (cleanNote.id.isBlank()) col.document() else col.document(cleanNote.id)
             docPath = docRef.path
 
             val optionalFields = buildMap<String, Any?> {
                 put("tags", safeTags)
-                put("gwsFileId", note.gwsFileId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
-                put("gwsMimeType", note.gwsMimeType?.trim()?.take(200)?.takeIf { it.isNotEmpty() })
-                put("gwsWebViewLink", note.gwsWebViewLink?.trim()?.take(500)?.takeIf { it.isNotEmpty() })
+                put("gwsFileId", cleanNote.gwsFileId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+                put("gwsMimeType", cleanNote.gwsMimeType?.trim()?.take(200)?.takeIf { it.isNotEmpty() })
+                put("gwsWebViewLink", cleanNote.gwsWebViewLink?.trim()?.take(500)?.takeIf { it.isNotEmpty() })
             }
 
             if (isCreate) {
@@ -553,7 +576,7 @@ class WorkspaceRepository(
                     put("userId", activeUid)
                     put("title", safeTitle)
                     put("content", safeContent)
-                    put("pinned", note.pinned)
+                    put("pinned", cleanNote.pinned)
                     put("colorKey", safeColor)
                     put("syncSource", safeSource)
                     put("createdAt", FieldValue.serverTimestamp())
@@ -565,7 +588,7 @@ class WorkspaceRepository(
                 val updatePayload = buildMap<String, Any?> {
                     put("title", safeTitle)
                     put("content", safeContent)
-                    put("pinned", note.pinned)
+                    put("pinned", cleanNote.pinned)
                     put("colorKey", safeColor)
                     put("syncSource", safeSource)
                     put("updatedAt", FieldValue.serverTimestamp())
@@ -603,14 +626,15 @@ class WorkspaceRepository(
         }
     }
 
-    suspend fun deleteNote(userId: String, noteId: String): Result<Unit> =
+    override suspend fun deleteNote(userId: String, noteId: String): Result<Unit> =
         deleteDocument(userId, "notes", noteId)
 
     /**
-     * Commits incremental Drive note upserts and explicit deletions in chunked Firestore batches.
+     * Commits incremental Drive metadata upserts and explicit deletions in chunked Firestore batches.
      * Each upsert pair is `(note, createWithExplicitId)`.
+     * Legacy non-v2 Drive records are safely excluded without overwriting Firestore data.
      */
-    suspend fun applyNotesDiffBatch(
+    override suspend fun applyNotesDiffBatch(
         userId: String,
         upserts: List<Pair<NoteItem, Boolean>>,
         deleteIds: List<String>
@@ -623,25 +647,29 @@ class WorkspaceRepository(
             val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
 
             for ((note, createWithExplicitId) in upserts) {
-                val safeTitle = note.title.trim().take(200)
+                val cleanNote = when (val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(note)) {
+                    is com.example.model.FirestoreNoteWriteDecision.Allow -> decision.note
+                    is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote -> continue
+                }
+                val safeTitle = cleanNote.title.trim().take(200)
                 if (safeTitle.isEmpty()) continue
-                val safeContent = note.content.take(50_000)
-                val safeColor = note.colorKey.takeIf { it in ALLOWED_NOTE_COLORS } ?: "IVORY"
-                val safeSource = note.syncSource.takeIf {
+                val safeContent = cleanNote.content.take(50_000)
+                val safeColor = cleanNote.colorKey.takeIf { it in ALLOWED_NOTE_COLORS } ?: "IVORY"
+                val safeSource = cleanNote.syncSource.takeIf {
                     it in setOf(SyncSource.LOCAL.wireValue, SyncSource.GWS_DRIVE.wireValue)
                 } ?: SyncSource.LOCAL.wireValue
-                val safeTags = note.tags
+                val safeTags = cleanNote.tags
                     .mapNotNull { it.trim().take(32).takeIf { t -> t.isNotEmpty() } }
                     .distinct()
                     .take(10)
 
-                val isCreate = note.id.isBlank() || createWithExplicitId
-                val docRef = if (note.id.isBlank()) col.document() else col.document(note.id)
+                val isCreate = cleanNote.id.isBlank() || createWithExplicitId
+                val docRef = if (cleanNote.id.isBlank()) col.document() else col.document(cleanNote.id)
                 val optionalFields = buildMap<String, Any?> {
                     put("tags", safeTags)
-                    put("gwsFileId", note.gwsFileId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
-                    put("gwsMimeType", note.gwsMimeType?.trim()?.take(200)?.takeIf { it.isNotEmpty() })
-                    put("gwsWebViewLink", note.gwsWebViewLink?.trim()?.take(500)?.takeIf { it.isNotEmpty() })
+                    put("gwsFileId", cleanNote.gwsFileId?.trim()?.take(256)?.takeIf { it.isNotEmpty() })
+                    put("gwsMimeType", cleanNote.gwsMimeType?.trim()?.take(200)?.takeIf { it.isNotEmpty() })
+                    put("gwsWebViewLink", cleanNote.gwsWebViewLink?.trim()?.take(500)?.takeIf { it.isNotEmpty() })
                 }
 
                 if (isCreate) {
@@ -649,7 +677,7 @@ class WorkspaceRepository(
                         put("userId", activeUid)
                         put("title", safeTitle)
                         put("content", safeContent)
-                        put("pinned", note.pinned)
+                        put("pinned", cleanNote.pinned)
                         put("colorKey", safeColor)
                         put("syncSource", safeSource)
                         put("createdAt", FieldValue.serverTimestamp())
@@ -661,7 +689,7 @@ class WorkspaceRepository(
                     val updatePayload = buildMap<String, Any?> {
                         put("title", safeTitle)
                         put("content", safeContent)
-                        put("pinned", note.pinned)
+                        put("pinned", cleanNote.pinned)
                         put("colorKey", safeColor)
                         put("syncSource", safeSource)
                         put("updatedAt", FieldValue.serverTimestamp())
@@ -676,6 +704,8 @@ class WorkspaceRepository(
                 val docRef = col.document(delId)
                 ops += { batch -> batch.delete(docRef) }
             }
+
+            if (ops.isEmpty()) return Result.success(0)
 
             ops.chunked(FIRESTORE_BATCH_LIMIT).forEach { chunk ->
                 val batch = db.batch()

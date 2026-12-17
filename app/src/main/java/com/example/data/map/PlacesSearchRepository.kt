@@ -185,10 +185,10 @@ class PlacesSearchRepository(
         if (trimmed.isEmpty()) return@withContext PlaceOutcome.Success(emptyList())
         val apiKey = apiKeyProvider().trim()
         if (!hasValidPlacesApiKey()) {
-            return@withContext PlaceOutcome.Success(emptyList(), usedFallbackNominatim = true, note = "Placesキー未設定のため検索確定時にNominatimを使用します")
+            return@withContext PlaceOutcome.Success(emptyList(), usedFallbackNominatim = true, note = null)
         }
         if (!quotaStore.tryConsume(PlacesEndpointQuota.AUTOCOMPLETE)) {
-            return@withContext PlaceOutcome.QuotaExceeded("本日の候補予測上限（320回）に達したため、検索確定（Nominatim含む）をご利用ください")
+            return@withContext PlaceOutcome.QuotaExceeded("候補の自動表示が一時的な上限に達しました。検索を実行して場所を探せます。")
         }
         try {
             val bias = if (biasLat != null && biasLng != null) {
@@ -219,10 +219,10 @@ class PlacesSearchRepository(
             PlaceOutcome.Success(list)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: HttpException) {
-            PlaceOutcome.Error("候補取得に失敗しました（HTTP ${e.code()}）")
-        } catch (e: Exception) {
-            PlaceOutcome.Error(e.localizedMessage ?: "候補取得中に通信エラーが発生しました")
+        } catch (_: HttpException) {
+            PlaceOutcome.Error("候補を取得できませんでした。検索を実行してお試しください。")
+        } catch (_: Exception) {
+            PlaceOutcome.Error("通信状況を確認し、しばらくしてからお試しください。")
         }
     }
 
@@ -232,10 +232,10 @@ class PlacesSearchRepository(
     ): PlaceOutcome<PlaceSearchResult> = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
         if (!hasValidPlacesApiKey()) {
-            return@withContext PlaceOutcome.Error("PLACES_API_KEYが未設定です")
+            return@withContext PlaceOutcome.Error("場所の詳細を取得できませんでした。検索を実行して選択してください。")
         }
         if (!quotaStore.tryConsume(PlacesEndpointQuota.DETAILS)) {
-            return@withContext PlaceOutcome.QuotaExceeded("本日の場所詳細取得上限（320回）に達しました")
+            return@withContext PlaceOutcome.QuotaExceeded("場所詳細の取得が一時的な上限に達しました。しばらくしてからお試しください。")
         }
         try {
             val dto = placesApi.getPlace(
@@ -260,10 +260,10 @@ class PlacesSearchRepository(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: HttpException) {
-            PlaceOutcome.Error("場所詳細の取得に失敗しました（HTTP ${e.code()}）")
-        } catch (e: Exception) {
-            PlaceOutcome.Error(e.localizedMessage ?: "場所詳細取得中に通信エラーが発生しました")
+        } catch (_: HttpException) {
+            PlaceOutcome.Error("場所の詳細を取得できませんでした。")
+        } catch (_: Exception) {
+            PlaceOutcome.Error("場所詳細の取得中に通信エラーが発生しました。")
         }
     }
 
@@ -271,10 +271,10 @@ class PlacesSearchRepository(
         withContext(Dispatchers.IO) {
             val apiKey = apiKeyProvider().trim()
             if (!hasValidPlacesApiKey()) {
-                return@withContext Result.failure(IllegalStateException("PLACES_API_KEY未設定のため座標を再取得できません"))
+                return@withContext Result.failure(IllegalStateException("位置情報を更新できませんでした。"))
             }
             if (!quotaStore.tryConsume(PlacesEndpointQuota.DETAILS)) {
-                return@withContext Result.failure(IllegalStateException("本日の場所詳細取得上限に達したため座標を再取得できません"))
+                return@withContext Result.failure(IllegalStateException("本日の場所詳細取得上限に達したため位置情報を再取得できません。"))
             }
             try {
                 val dto = placesApi.getPlace(
@@ -283,7 +283,7 @@ class PlacesSearchRepository(
                     placeId = googlePlaceId
                 )
                 val loc = dto.location
-                    ?: return@withContext Result.failure(IllegalStateException("Google Placesから座標を取得できませんでした"))
+                    ?: return@withContext Result.failure(IllegalStateException("場所の座標を取得できませんでした。"))
                 Result.success(loc.latitude to loc.longitude)
             } catch (e: CancellationException) {
                 throw e
@@ -306,9 +306,9 @@ class PlacesSearchRepository(
 
         var fallbackNote: String? = null
         if (!hasValidPlacesApiKey()) {
-            fallbackNote = "PLACES_API_KEY未設定のためNominatimで検索しました"
+            fallbackNote = null
         } else if (!quotaStore.tryConsume(PlacesEndpointQuota.SEARCH_TEXT)) {
-            fallbackNote = "本日のGoogle Places検索上限（160回）に達したためNominatimで検索しました"
+            fallbackNote = "通常の場所検索に切り替えました。"
         } else {
             try {
                 val bias = if (biasLat != null && biasLng != null) {
@@ -343,10 +343,10 @@ class PlacesSearchRepository(
                 return@withContext PlaceOutcome.Success(mapped, usedFallbackNominatim = false)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: HttpException) {
-                fallbackNote = "Google Places応答エラー（HTTP ${e.code()}）のためNominatimへ切替"
+            } catch (_: HttpException) {
+                fallbackNote = "通常の場所検索に切り替えました。"
             } catch (_: Exception) {
-                fallbackNote = "Google Places通信失敗のためNominatimへ切替"
+                fallbackNote = "通常の場所検索に切り替えました。"
             }
         }
 

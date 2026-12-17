@@ -265,16 +265,14 @@ class GwsStartupSyncCoordinatorTest {
     fun partialServiceFailure_preservesSuccessfulCountsAndReportsFailedService() = runTest {
         val result = executeGwsPullAll(
             pullCalendar = { 3 },
-            pullTasks = { 5 },
-            pullDrive = { throw IOException("Drive timeout") }
+            pullTasks = { throw IOException("Tasks timeout") }
         )
 
         assertTrue(result.isSuccess)
         val summary = result.getOrThrow()
         assertEquals(3, summary.calendarSynced)
-        assertEquals(5, summary.tasksSynced)
-        assertEquals(0, summary.driveNotesSynced)
-        assertEquals(listOf("Googleドライブ"), summary.failedServices)
+        assertEquals(0, summary.tasksSynced)
+        assertEquals(listOf("Googleタスク"), summary.failedServices)
         assertFalse(summary.authExpired)
         assertNotNull(summary.partialErrorMessage)
     }
@@ -283,8 +281,7 @@ class GwsStartupSyncCoordinatorTest {
     fun allServicesFail_returnsFailureResult() = runTest {
         val result = executeGwsPullAll(
             pullCalendar = { throw IOException("offline") },
-            pullTasks = { throw IOException("offline") },
-            pullDrive = { throw IOException("offline") }
+            pullTasks = { throw IOException("offline") }
         )
 
         assertTrue(result.isFailure)

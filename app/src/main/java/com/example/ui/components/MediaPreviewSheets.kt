@@ -163,11 +163,21 @@ fun MediaPreviewDialog(
                                 )
                             }
                         }
-                        state.errorMessage != null || state.cachedFile == null -> {
+                        state.errorMessage != null -> {
                             MediaFallbackPanel(
                                 isPdf = item.format == NoteFormat.PDF,
-                                message = state.errorMessage ?: "ファイルを読み込めませんでした。",
+                                message = state.errorMessage,
                                 canRetry = !state.isBrokenOrMissing,
+                                webViewLink = item.webViewLink,
+                                onRetry = onRetryDownload,
+                                onOpenInDrive = onOpenInDrive
+                            )
+                        }
+                        item.format == NoteFormat.FILE || state.cachedFile == null -> {
+                            MediaFallbackPanel(
+                                isPdf = false,
+                                message = "このファイル形式（${item.mimeType}）はGoogleドライブアプリまたはブラウザで開けます。",
+                                canRetry = false,
                                 webViewLink = item.webViewLink,
                                 onRetry = onRetryDownload,
                                 onOpenInDrive = onOpenInDrive

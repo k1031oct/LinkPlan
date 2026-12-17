@@ -52,20 +52,20 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.model.DriveDomainLogic
+import com.example.model.DriveFolderTreeLogic
+import com.example.model.DriveScopedSearchLogic
 import com.example.model.EntityType
 import com.example.model.NoteDomainLogic
 import com.example.model.NoteFilterCategory
 import com.example.model.NoteFormat
+import com.example.model.NoteSearchScopeMode
 import com.example.model.UnifiedNoteListItem
-import com.example.ui.screens.horizontalSwipeAction
 import com.example.ui.theme.LocalLinkPlanColors
-import com.example.viewmodel.DriveBrowseUiState
 import com.example.viewmodel.WorkspaceSnapshot
-import kotlinx.coroutines.delay
 
 /**
- * Multi-select picker for attaching Notes, Documents, Markdown, PDFs, and Images (by reference ID
- * only, never duplicating files) to a ScheduleEvent, TaskItem (parent or subtask), or SavedPlace.
+ * Multi-select picker for attaching active v2 documents, Markdown, PDFs, photos, and files
+ * (by reference ID only, never duplicating or moving files) to an Event, Task, or Place.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,10 +73,10 @@ fun NoteAttachmentPickerSheet(
     sourceType: EntityType,
     sourceId: String,
     snapshot: WorkspaceSnapshot,
-    driveBrowseState: DriveBrowseUiState,
+    rootFolderId: String,
     gwsConnected: Boolean,
     gwsAuthHeader: String?,
-    onRefreshDriveSearch: (String, NoteFilterCategory) -> Unit,
+    onLaunchPickerToImport: (() -> Unit)? = null,
     onAttachItems: (List<UnifiedNoteListItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -86,13 +86,6 @@ fun NoteAttachmentPickerSheet(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(NoteFilterCategory.ALL) }
     var selectedKeys by remember { mutableStateOf(setOf<String>()) }
-
-    LaunchedEffect(gwsConnected, searchQuery) {
-        if (gwsConnected) {
-            if (searchQuery.isNotBlank()) delay(300L)
-            onRefreshDriveSearch(searchQuery, NoteFilterCategory.ALL)
-        }
-    }
 
     val alreadyAttachedNoteIds = remember(snapshot.links, sourceType, sourceId) {
         snapshot.links.mapNotNull { link ->
@@ -107,20 +100,27 @@ fun NoteAttachmentPickerSheet(
             .toSet()
     }
 
+    val foldersById = remember(snapshot.notes) {
+        DriveFolderTreeLogic.buildFoldersById(snapshot.notes)
+    }
+
     val unifiedItems = remember(
         snapshot.notes,
-        driveBrowseState.remoteFiles,
-        driveBrowseState.driveFullTextHitIds,
+        foldersById,
+        rootFolderId,
         selectedCategory,
         searchQuery
     ) {
-        DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            notes = snapshot.notes,
-            remoteDriveFiles = driveBrowseState.remoteFiles,
+        DriveScopedSearchLogic.searchKnownItems(
+            allNotes = snapshot.notes,
+            query = searchQuery,
             filterCategory = selectedCategory,
-            searchQuery = searchQuery,
-            driveFullTextHitIds = driveBrowseState.driveFullTextHitIds
-        )
+            mode = NoteSearchScopeMode.FILENAME_ONLY,
+            foldersById = foldersById,
+            rootFolderId = rootFolderId
+        ).map { hit ->
+            DriveDomainLogic.noteToUnified(hit.note, locationLabel = hit.locationLabel)
+        }
     }
 
     ModalBottomSheet(
@@ -137,14 +137,28 @@ fun NoteAttachmentPickerSheet(
                 .padding(top = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "資料を添付",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (gwsConnected && onLaunchPickerToImport != null) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onLaunchPickerToImport,
+                        shape = RectangleShape
+                    ) {
+                        Text("Driveから取り込む", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
             Text(
-                text = "メモ・PDF・画像を添付",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = "複数選択できます。同じメモ・PDF・画像をID参照で再利用します（添付解除しても元ファイルは削除されません）。",
+                text = "複数選択できます。元の保存先を変えずに参照で添付します（解除してもファイルは削除されません）。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -152,7 +166,7 @@ fun NoteAttachmentPickerSheet(
             TextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("メモ・PDF・画像を検索…") },
+                placeholder = { Text("LinkPlan内のファイル名を検索…") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "検索") },
                 singleLine = true,
                 shape = RectangleShape,
@@ -167,16 +181,7 @@ fun NoteAttachmentPickerSheet(
                 onSelectCategory = { selectedCategory = it }
             )
 
-            if (driveBrowseState.isLoading && unifiedItems.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
-            } else if (unifiedItems.isEmpty()) {
+            if (unifiedItems.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -184,11 +189,7 @@ fun NoteAttachmentPickerSheet(
                         .padding(16.dp)
                 ) {
                     Text(
-                        text = if (snapshot.notes.isEmpty() && driveBrowseState.remoteFiles.isEmpty()) {
-                            "添付できるメモ・PDF・画像がまだありません。メモタブから先に追加してください。"
-                        } else {
-                            "検索条件・カテゴリに一致するアイテムがありません。"
-                        },
+                        text = "一致するLinkPlan内の資料がありません。フォルダ画面や「Driveから取り込む」から追加してください。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -301,7 +302,11 @@ fun NoteAttachmentPickerSheet(
                                     text = if (isAlreadyAttached) {
                                         "添付済み"
                                     } else {
-                                        item.previewText.ifBlank { item.format.displayLabel }
+                                        listOfNotNull(
+                                            item.parentFolderName?.takeIf { it.isNotBlank() },
+                                            item.format.displayLabel,
+                                            DriveDomainLogic.formatFileSize(item.fileSizeBytes)
+                                        ).joinToString("・")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

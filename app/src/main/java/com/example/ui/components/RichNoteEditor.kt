@@ -79,13 +79,13 @@ fun NoteFormatBadge(
         NoteFormat.MARKDOWN -> colors.noteContainer to colors.noteAccent
         NoteFormat.PDF -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
         NoteFormat.IMAGE -> colors.taskContainer to colors.taskAccent
-        NoteFormat.LEGACY_TEXT -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        NoteFormat.FILE, NoteFormat.LEGACY_TEXT -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
     val icon = when (format) {
         NoteFormat.MARKDOWN -> Icons.Filled.Code
         NoteFormat.PDF -> Icons.Filled.PictureAsPdf
         NoteFormat.IMAGE -> Icons.Filled.Image
-        NoteFormat.DOCUMENT, NoteFormat.LEGACY_TEXT -> Icons.Filled.Description
+        NoteFormat.DOCUMENT, NoteFormat.FILE, NoteFormat.LEGACY_TEXT -> Icons.Filled.Description
     }
     Surface(
         shape = RectangleShape,
