@@ -34,7 +34,12 @@ jobs:
       - name: Run Unit Tests and Assemble Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+          set +e
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace --console=plain > /tmp/gradle-ci.log 2>&1
+          status=$?
+          cat /tmp/gradle-ci.log
+          python3 .github/scripts/ci_report.py /tmp/gradle-ci.log "$status"
+          exit "$status"
 
       - name: Upload Unit Test Reports
         if: always()
