@@ -7,8 +7,6 @@ import com.example.data.gws.LinkPlanDriveRepository
 import com.example.data.gws.NoteBodyLoadState
 import com.example.data.gws.isHttpUnauthorized401
 import com.example.model.DriveCreationBoardState
-import com.example.model.DriveEntryKind
-import com.example.model.DriveFolderTreeLogic
 import com.example.model.DriveScopedSearchLogic
 import com.example.model.EntityLink
 import com.example.model.FolderCreateAttribute
@@ -45,7 +43,7 @@ class DriveWorkspaceController(
 ) {
     internal val executor = DriveCreationBoardExecutor(currentUserId, driveRepository, noteBodyManager)
     internal val boardMutex = Mutex()
-    private var rootVerifyJob: Job? = null
+    internal var rootVerifyJob: Job? = null
     private var fullTextSearchJob: Job? = null
 
     internal val _workspaceState = MutableStateFlow(DriveWorkspaceUiState())
@@ -54,13 +52,13 @@ class DriveWorkspaceController(
     internal val _creationBoardState = MutableStateFlow(DriveCreationBoardState())
     val creationBoardState: StateFlow<DriveCreationBoardState> = _creationBoardState.asStateFlow()
 
-    private val _rootRecoveryState = MutableStateFlow(RootRecoveryBoardState())
+    internal val _rootRecoveryState = MutableStateFlow(RootRecoveryBoardState())
     val rootRecoveryState: StateFlow<RootRecoveryBoardState> = _rootRecoveryState.asStateFlow()
 
     internal val _noteBodyState = MutableStateFlow<NoteBodyLoadState>(NoteBodyLoadState.Idle)
     val noteBodyState: StateFlow<NoteBodyLoadState> = _noteBodyState.asStateFlow()
 
-    private val _moveDialogState = MutableStateFlow<FolderMoveDialogState?>(null)
+    internal val _moveDialogState = MutableStateFlow<FolderMoveDialogState?>(null)
     val moveDialogState: StateFlow<FolderMoveDialogState?> = _moveDialogState.asStateFlow()
 
     internal val _mediaPreviewState = MutableStateFlow<MediaPreviewUiState?>(null)
@@ -71,72 +69,15 @@ class DriveWorkspaceController(
         verifyAndOpenRoot(notes, links)
     }
 
-    fun verifyAndOpenRoot(notes: List<NoteItem>, links: List<EntityLink>) {
-        val token = getAccessToken()
-        if (token.isNullOrBlank()) {
-            _workspaceState.update { it.copy(rootStatus = RootFolderStatus.NotConnected) }
-            return
-        }
-        rootVerifyJob?.cancel()
-        _workspaceState.update { it.copy(rootStatus = RootFolderStatus.Checking, bannerMessage = null) }
-        rootVerifyJob = scope.launch {
-            val status = driveRepository.ensureOrVerifyRootFolder(currentUserId, token)
-            when (status) {
-                is RootFolderStatus.Ready -> {
-                    val existingFolders = DriveFolderTreeLogic.buildFoldersById(notes)
-                    val curId = _workspaceState.value.currentFolderId
-                    val validFolderId = if (curId.isNotBlank() && (curId == status.rootFolderId || curId in existingFolders)) {
-                        curId
-                    } else {
-                        status.rootFolderId
-                    }
-                    _workspaceState.update {
-                        it.copy(rootStatus = status, currentFolderId = validFolderId, bannerMessage = null)
-                    }
-                    refreshFolderChildrenInternal(token, validFolderId, notes, links)
-                }
-                is RootFolderStatus.MissingNeedsRecovery -> {
-                    _rootRecoveryState.value = RootRecoveryBoardState(activeStepIndex = 0)
-                    _workspaceState.update { it.copy(rootStatus = status) }
-                }
-                is RootFolderStatus.AuthExpired -> {
-                    _workspaceState.update { it.copy(rootStatus = status) }
-                    onAuthExpired(status.message)
-                }
-                else -> _workspaceState.update { it.copy(rootStatus = status) }
-            }
-        }
-    }
+    fun verifyAndOpenRoot(notes: List<NoteItem>, links: List<EntityLink>) =
+        DriveWorkspaceRootOps.verifyAndOpenRoot(this, notes, links)
 
     fun advanceRootRecoveryStep(stepIndex: Int) {
         _rootRecoveryState.update { it.copy(activeStepIndex = stepIndex.coerceIn(0, 1), errorMessage = null) }
     }
 
-    fun recoverMissingRoot(notes: List<NoteItem>, links: List<EntityLink>) {
-        val token = getAccessToken() ?: run {
-            _rootRecoveryState.update { it.copy(errorMessage = "Googleアカウントと連携してから再作成してください。") }
-            return
-        }
-        _rootRecoveryState.update { it.copy(isWorking = true, errorMessage = null) }
-        scope.launch {
-            driveRepository.recreateRootFolderForRecovery(currentUserId, token).fold(
-                onSuccess = { ready ->
-                    _rootRecoveryState.value = RootRecoveryBoardState()
-                    _workspaceState.update {
-                        it.copy(rootStatus = ready, currentFolderId = ready.rootFolderId, bannerMessage = null)
-                    }
-                    refreshFolderChildrenInternal(token, ready.rootFolderId, notes, links)
-                    onMessage("新しいLinkPlanルートフォルダを作成しました")
-                },
-                onFailure = { err ->
-                    if (isHttpUnauthorized401(err)) onAuthExpired("認証期限が切れました。再連携してください。")
-                    _rootRecoveryState.update {
-                        it.copy(isWorking = false, errorMessage = DriveRemoteMapper.friendlyDriveError(err, "ルート復旧に失敗しました。"))
-                    }
-                }
-            )
-        }
-    }
+    fun recoverMissingRoot(notes: List<NoteItem>, links: List<EntityLink>) =
+        DriveWorkspaceRootOps.recoverMissingRoot(this, notes, links)
 
     fun selectSectionTab(tab: NotesSectionTab) {
         _workspaceState.update { it.copy(sectionTab = tab) }
@@ -171,7 +112,7 @@ class DriveWorkspaceController(
         scope.launch { refreshFolderChildrenInternal(token, folderId, notes, links) }
     }
 
-    private suspend fun refreshFolderChildrenInternal(
+    internal suspend fun refreshFolderChildrenInternal(
         token: String,
         folderId: String,
         notes: List<NoteItem>,
@@ -180,7 +121,9 @@ class DriveWorkspaceController(
         if (folderId.isBlank()) return
         _workspaceState.update { it.copy(isRefreshingFolder = true, bannerMessage = null) }
         driveRepository.refreshFolderChildren(currentUserId, token, folderId, notes, links).fold(
-            onSuccess = { _workspaceState.update { it.copy(isRefreshingFolder = false) } },
+            onSuccess = { res ->
+                _workspaceState.update { it.copy(isRefreshingFolder = false, bannerMessage = res.warningMessage) }
+            },
             onFailure = { err ->
                 if (isHttpUnauthorized401(err)) onAuthExpired("認証期限が切れました。再連携してください。")
                 _workspaceState.update {
@@ -198,7 +141,8 @@ class DriveWorkspaceController(
         _workspaceState.update {
             it.copy(
                 searchQuery = query,
-                fullTextHitIds = if (query.isBlank()) emptySet() else it.fullTextHitIds
+                fullTextHitIds = if (query.isBlank()) emptySet() else it.fullTextHitIds,
+                isFullTextTruncated = false
             )
         }
         triggerScopedFullTextIfActive(query, _workspaceState.value.searchMode, allNotes)
@@ -208,7 +152,8 @@ class DriveWorkspaceController(
         _workspaceState.update {
             it.copy(
                 searchMode = mode,
-                fullTextHitIds = if (mode == NoteSearchScopeMode.FILENAME_ONLY) emptySet() else it.fullTextHitIds
+                fullTextHitIds = if (mode == NoteSearchScopeMode.FILENAME_ONLY) emptySet() else it.fullTextHitIds,
+                isFullTextTruncated = false
             )
         }
         triggerScopedFullTextIfActive(_workspaceState.value.searchQuery, mode, allNotes)
@@ -221,7 +166,7 @@ class DriveWorkspaceController(
     ) {
         fullTextSearchJob?.cancel()
         if (mode != NoteSearchScopeMode.FILENAME_AND_BODY || query.isBlank()) {
-            _workspaceState.update { it.copy(isSearchingFullText = false) }
+            _workspaceState.update { it.copy(isSearchingFullText = false, isFullTextTruncated = false) }
             return
         }
         val token = getAccessToken() ?: return
@@ -230,47 +175,33 @@ class DriveWorkspaceController(
 
         fullTextSearchJob = scope.launch {
             delay(280L)
-            _workspaceState.update { it.copy(isSearchingFullText = true) }
+            _workspaceState.update { it.copy(isSearchingFullText = true, isFullTextTruncated = false) }
             driveRepository.queryScopedFullTextIds(token, query, knownIds).fold(
-                onSuccess = { hits ->
+                onSuccess = { res ->
                     _workspaceState.update { st ->
                         if (st.searchQuery == query && st.searchMode == mode) {
-                            st.copy(fullTextHitIds = hits, isSearchingFullText = false)
+                            st.copy(
+                                fullTextHitIds = res.matchedIds,
+                                isFullTextTruncated = res.isTruncated,
+                                isSearchingFullText = false
+                            )
                         } else st
                     }
                 },
                 onFailure = {
-                    _workspaceState.update { it.copy(isSearchingFullText = false) }
+                    _workspaceState.update { it.copy(isSearchingFullText = false, isFullTextTruncated = false) }
                 }
             )
         }
     }
 
-    fun createSubfolder(parentId: String, rawName: String, siblingFolderNames: Collection<String>, onDone: (NoteItem) -> Unit = {}) {
-        val token = getAccessToken() ?: run { onMessage("Googleアカウントと連携してください。"); return }
-        scope.launch {
-            driveRepository.createSubfolder(currentUserId, token, parentId, rawName, siblingFolderNames).fold(
-                onSuccess = { folder -> onMessage("フォルダ「${folder.title}」を作成しました"); onDone(folder) },
-                onFailure = { err -> onMessage(DriveRemoteMapper.friendlyDriveError(err, "フォルダの作成に失敗しました。")) }
-            )
-        }
-    }
+    fun createSubfolder(parentId: String, rawName: String, siblingFolderNames: Collection<String>, onDone: (NoteItem) -> Unit = {}) =
+        DriveWorkspaceMutationOps.createSubfolder(this, parentId, rawName, siblingFolderNames, onDone)
 
-    fun renameEntry(note: NoteItem, newName: String, siblingFolderNames: Collection<String> = emptyList()) {
-        val token = getAccessToken() ?: run { onMessage("Googleアカウントと連携してください。"); return }
-        scope.launch {
-            driveRepository.renameEntry(currentUserId, token, note, newName, siblingFolderNames).fold(
-                onSuccess = { updated -> onMessage("「${updated.title}」に名前を変更しました") },
-                onFailure = { err -> onMessage(DriveRemoteMapper.friendlyDriveError(err, "名前の変更に失敗しました。")) }
-            )
-        }
-    }
+    fun renameEntry(note: NoteItem, newName: String, siblingFolderNames: Collection<String> = emptyList()) =
+        DriveWorkspaceMutationOps.renameEntry(this, note, newName, siblingFolderNames)
 
-    fun openMoveDialog(note: NoteItem) {
-        val st = _workspaceState.value
-        val defaultParent = note.v2Meta?.parentFolderId ?: st.activeFolderId.ifBlank { st.effectiveRootFolderId }
-        _moveDialogState.value = FolderMoveDialogState(targetNote = note, selectedParentId = defaultParent)
-    }
+    fun openMoveDialog(note: NoteItem) = DriveWorkspaceMutationOps.openMoveDialog(this, note)
 
     fun selectMoveTargetParent(folderId: String) {
         _moveDialogState.update { it?.copy(selectedParentId = folderId, errorMessage = null) }
@@ -280,45 +211,10 @@ class DriveWorkspaceController(
         _moveDialogState.value = null
     }
 
-    fun confirmMove(allNotes: List<NoteItem>) {
-        val dlg = _moveDialogState.value ?: return
-        val token = getAccessToken() ?: run {
-            _moveDialogState.update { it?.copy(errorMessage = "Googleアカウントと連携してください。") }
-            return
-        }
-        val rootId = _workspaceState.value.effectiveRootFolderId
-        _moveDialogState.update { it?.copy(isMoving = true, errorMessage = null) }
-        scope.launch {
-            driveRepository.moveEntry(currentUserId, token, dlg.targetNote, dlg.selectedParentId, rootId, allNotes).fold(
-                onSuccess = {
-                    _moveDialogState.value = null
-                    onMessage("「${dlg.targetNote.title}」を移動しました")
-                },
-                onFailure = { err ->
-                    _moveDialogState.update {
-                        it?.copy(isMoving = false, errorMessage = DriveRemoteMapper.friendlyDriveError(err, "移動に失敗しました。"))
-                    }
-                }
-            )
-        }
-    }
+    fun confirmMove(allNotes: List<NoteItem>) = DriveWorkspaceMutationOps.confirmMove(this, allNotes)
 
-    fun deleteEntry(note: NoteItem, allNotes: List<NoteItem>, allLinks: List<EntityLink>) {
-        val token = getAccessToken()
-        scope.launch {
-            driveRepository.trashEntry(currentUserId, token, note, allNotes, allLinks).fold(
-                onSuccess = {
-                    val msg = if (note.v2Meta?.kind == DriveEntryKind.IMPORTED_FILE) {
-                        "「${note.title}」をリンク一覧から外しました（Drive上の元ファイルは削除されません）"
-                    } else {
-                        "「${note.title}」を削除しました"
-                    }
-                    onMessage(msg)
-                },
-                onFailure = { err -> onMessage(DriveRemoteMapper.friendlyDriveError(err, "削除に失敗しました。")) }
-            )
-        }
-    }
+    fun deleteEntry(note: NoteItem, allNotes: List<NoteItem>, allLinks: List<EntityLink>) =
+        DriveWorkspaceMutationOps.deleteEntry(this, note, allNotes, allLinks)
 
     fun onPickerFilesSelected(
         pickerToken: String?,
@@ -347,8 +243,7 @@ class DriveWorkspaceController(
     fun newTextNoteDraft(attribute: FolderCreateAttribute, @Suppress("UNUSED_PARAMETER") targetFolderId: String): NoteItem =
         DriveWorkspaceEditorOps.newTextNoteDraft(this, attribute)
 
-    fun loadNoteBodyForEdit(note: NoteItem) =
-        DriveWorkspaceEditorOps.loadNoteBodyForEdit(this, note)
+    fun loadNoteBodyForEdit(note: NoteItem) = DriveWorkspaceEditorOps.loadNoteBodyForEdit(this, note)
 
     fun resetNoteBodyState() {
         _noteBodyState.value = NoteBodyLoadState.Idle

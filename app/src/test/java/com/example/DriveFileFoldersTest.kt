@@ -56,7 +56,12 @@ private class FakeNoteMetadataPersistence : NoteMetadataPersistence {
     val deletedNoteIds = mutableListOf<String>()
 
     override suspend fun saveNote(userId: String, note: NoteItem, createWithExplicitId: Boolean): Result<String> {
-        val clean = DriveMetaCodec.sanitizeNoteForFirestore(note)
+        val clean = when (val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(note)) {
+            is com.example.model.FirestoreNoteWriteDecision.Allow -> decision.note
+            is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote -> {
+                return Result.failure(IllegalStateException(decision.reason))
+            }
+        }
         val id = clean.id.ifBlank { "auto_${savedNotes.size + 1}" }
         savedNotes[id] = clean.copy(id = id)
         return Result.success(id)
@@ -73,9 +78,21 @@ private class FakeNoteMetadataPersistence : NoteMetadataPersistence {
         upserts: List<Pair<NoteItem, Boolean>>,
         deleteIds: List<String>
     ): Result<Int> {
-        upserts.forEach { (n, _) -> saveNote(userId, n, true) }
-        deleteIds.forEach { deleteNote(userId, it) }
-        return Result.success(upserts.size + deleteIds.size)
+        var count = 0
+        for ((n, _) in upserts) {
+            val clean = when (val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(n)) {
+                is com.example.model.FirestoreNoteWriteDecision.Allow -> decision.note
+                is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote -> continue
+            }
+            val id = clean.id.ifBlank { "auto_${savedNotes.size + 1}" }
+            savedNotes[id] = clean.copy(id = id)
+            count++
+        }
+        deleteIds.forEach {
+            deleteNote(userId, it)
+            count++
+        }
+        return Result.success(count)
     }
 }
 
@@ -299,15 +316,33 @@ class DriveFileFoldersTest {
 
     @Test
     fun zeroDriveBodyInFirestore_andFailedLockedPreventsEmptyOverwrite() = runTest {
-        val rawNote = NoteItem(
-            id = "d_leak",
+        val legacyRawNote = NoteItem(
+            id = "d_leak_legacy",
             title = "会議メモ",
             content = "<p>Secret Body Text</p>",
+            syncSource = SyncSource.GWS_DRIVE.wireValue,
+            gwsFileId = "doc_legacy_99",
+            gwsMimeType = NoteFormat.GOOGLE_DOC_MIME
+        )
+        assertTrue(
+            DriveMetaCodec.prepareNoteForFirestoreWrite(legacyRawNote)
+                is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote
+        )
+
+        val v2Envelope = DriveMetaCodec.encode(
+            DriveEntryMetaV2(kind = DriveEntryKind.MANAGED_FILE, parentFolderId = "root_1")
+        )
+        val rawV2WithLeak = NoteItem(
+            id = "d_leak",
+            title = "会議メモ",
+            content = "$v2Envelope<p>Secret Body Text</p>",
             syncSource = SyncSource.GWS_DRIVE.wireValue,
             gwsFileId = "doc_99",
             gwsMimeType = NoteFormat.GOOGLE_DOC_MIME
         )
-        val sanitized = DriveMetaCodec.sanitizeNoteForFirestore(rawNote)
+        val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(rawV2WithLeak)
+        assertTrue(decision is com.example.model.FirestoreNoteWriteDecision.Allow)
+        val sanitized = (decision as com.example.model.FirestoreNoteWriteDecision.Allow).note
         assertTrue(DriveMetaCodec.isEncoded(sanitized.content))
         assertFalse(sanitized.content.contains("Secret Body Text"))
 

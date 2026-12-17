@@ -2,19 +2,11 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -26,12 +18,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.example.data.gws.DriveNoteBodyManager
@@ -47,9 +37,8 @@ import com.example.model.NoteItem
 import com.example.model.RichDocState
 import com.example.ui.components.DriveFolderPickerSheet
 import com.example.ui.components.InsertLinkDialog
-import com.example.ui.components.NoteFormatBadge
+import com.example.ui.components.NoteFormatSelectorBar
 import com.example.ui.components.flatTextFieldColors
-import com.example.ui.theme.LocalLinkPlanColors
 import com.example.viewmodel.WorkspaceSnapshot
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,7 +63,6 @@ fun NoteEditorSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val colors = LocalLinkPlanColors.current
     val isEditing = initialNote.id.isNotBlank() || !initialNote.gwsFileId.isNullOrBlank()
 
     var noteFormat by remember(initialNote.id, initialNote.gwsMimeType) {
@@ -185,45 +173,19 @@ fun NoteEditorSheet(
                 .padding(horizontal = 20.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (isEditing) "資料を編集" else "新しいメモを作成",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    NoteFormatBadge(format = noteFormat)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isEditing && isBodyLoaded) {
-                        IconButton(onClick = { onDismiss(); onExportToPdf(initialNote) }) {
-                            Icon(Icons.Filled.PictureAsPdf, contentDescription = "PDFへ出力", tint = colors.noteAccent)
-                        }
-                    }
-                    IconButton(onClick = { pinned = !pinned }) {
-                        Icon(
-                            imageVector = if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = "ピン留め切替",
-                            tint = if (pinned) colors.noteAccent else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (isEditing && onDelete != null) {
-                        IconButton(
-                            onClick = { onDelete(initialNote); onDismiss() },
-                            modifier = Modifier.testTag("delete_note_button")
-                        ) {
-                            Icon(Icons.Filled.Delete, contentDescription = "削除", tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
+            NoteEditorHeaderRow(
+                isEditing = isEditing,
+                noteFormat = noteFormat,
+                isBodyLoaded = isBodyLoaded,
+                pinned = pinned,
+                showDelete = onDelete != null,
+                onExportToPdf = { onDismiss(); onExportToPdf(initialNote) },
+                onTogglePinned = { pinned = !pinned },
+                onDelete = { onDelete?.invoke(initialNote); onDismiss() }
+            )
 
             if (!isEditing) {
-                com.example.ui.components.NoteFormatSelectorBar(
+                NoteFormatSelectorBar(
                     selectedFormat = noteFormat,
                     onSelectFormat = { chosen ->
                         if (chosen != noteFormat) {

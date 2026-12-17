@@ -541,11 +541,16 @@ class WorkspaceRepository(
         note: NoteItem,
         createWithExplicitId: Boolean
     ): Result<String> {
+        val cleanNote = when (val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(note)) {
+            is com.example.model.FirestoreNoteWriteDecision.Allow -> decision.note
+            is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote -> {
+                return Result.failure(IllegalStateException(decision.reason))
+            }
+        }
         val uid = auth.currentUser?.uid
         var docPath = "users/${uid ?: "unauthenticated"}/notes"
         return try {
             val activeUid = requireUserId(userId)
-            val cleanNote = DriveMetaCodec.sanitizeNoteForFirestore(note)
             val safeTitle = cleanNote.title.trim().take(200)
             require(safeTitle.isNotEmpty()) { "メモのタイトルを入力してください。" }
             val safeContent = cleanNote.content.take(50_000)
@@ -627,6 +632,7 @@ class WorkspaceRepository(
     /**
      * Commits incremental Drive metadata upserts and explicit deletions in chunked Firestore batches.
      * Each upsert pair is `(note, createWithExplicitId)`.
+     * Legacy non-v2 Drive records are safely excluded without overwriting Firestore data.
      */
     override suspend fun applyNotesDiffBatch(
         userId: String,
@@ -641,7 +647,10 @@ class WorkspaceRepository(
             val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
 
             for ((note, createWithExplicitId) in upserts) {
-                val cleanNote = DriveMetaCodec.sanitizeNoteForFirestore(note)
+                val cleanNote = when (val decision = DriveMetaCodec.prepareNoteForFirestoreWrite(note)) {
+                    is com.example.model.FirestoreNoteWriteDecision.Allow -> decision.note
+                    is com.example.model.FirestoreNoteWriteDecision.RejectLegacyDriveNote -> continue
+                }
                 val safeTitle = cleanNote.title.trim().take(200)
                 if (safeTitle.isEmpty()) continue
                 val safeContent = cleanNote.content.take(50_000)
@@ -695,6 +704,8 @@ class WorkspaceRepository(
                 val docRef = col.document(delId)
                 ops += { batch -> batch.delete(docRef) }
             }
+
+            if (ops.isEmpty()) return Result.success(0)
 
             ops.chunked(FIRESTORE_BATCH_LIMIT).forEach { chunk ->
                 val batch = db.batch()

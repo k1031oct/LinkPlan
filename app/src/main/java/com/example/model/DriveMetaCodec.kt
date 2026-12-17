@@ -74,6 +74,11 @@ internal data class DriveEntryMetaV2Payload(
     @Json(name = "st") val accessState: String? = null
 )
 
+sealed interface FirestoreNoteWriteDecision {
+    data class Allow(val note: NoteItem) : FirestoreNoteWriteDecision
+    data class RejectLegacyDriveNote(val reason: String) : FirestoreNoteWriteDecision
+}
+
 object DriveMetaCodec {
     private const val PREFIX = "[[lp:drv2:"
     private const val SUFFIX = "]]"
@@ -126,49 +131,39 @@ object DriveMetaCodec {
     }
 
     /**
-     * Enforces the zero-body Firestore guarantee for any v2 Drive entry or Drive-backed NoteItem.
-     * If [note] already encodes v2 metadata (even if corrupted with trailing text), re-encodes ONLY
-     * the metadata envelope. If a `GWS_DRIVE` item lacks a v2 envelope, strips body content to a
-     * canonical v2 metadata envelope before persistence.
+     * Non-destructive Firestore persistence boundary for notes:
+     * - Valid `[[lp:drv2:...]]` entries (including v2 entries with body text accidentally mixed in)
+     *   are allowed and stripped strictly down to the canonical v2 metadata envelope so zero Drive
+     *   body text is ever persisted to Firestore.
+     * - Pre-Phase-2 legacy auto-synced Drive notes (raw body text, v1 `[[lp:file:...]]` filemeta,
+     *   or any Drive-backed note missing a v2 envelope) are explicitly rejected so generic write
+     *   paths can never overwrite legacy Firestore body copies or convert them to `MANAGED_FILE`.
+     * - Pure local non-Drive notes are allowed unchanged.
      */
-    fun sanitizeNoteForFirestore(note: NoteItem): NoteItem {
+    fun prepareNoteForFirestoreWrite(note: NoteItem): FirestoreNoteWriteDecision {
         val decoded = decode(note.content)
         if (decoded != null) {
-            return note.copy(content = encode(decoded))
+            return FirestoreNoteWriteDecision.Allow(note.copy(content = encode(decoded)))
         }
-        val trimmed = note.content.trim()
-        if (trimmed.startsWith(PREFIX)) {
-            val end = trimmed.indexOf(SUFFIX, startIndex = PREFIX.length)
-            if (end > PREFIX.length) {
-                val slice = trimmed.substring(0, end + SUFFIX.length)
-                val recovered = decode(slice)
+        val start = note.content.indexOf(PREFIX)
+        if (start >= 0) {
+            var searchFrom = start + PREFIX.length
+            while (searchFrom < note.content.length) {
+                val end = note.content.indexOf(SUFFIX, startIndex = searchFrom)
+                if (end < 0) break
+                val recovered = decode(note.content.substring(start, end + SUFFIX.length))
                 if (recovered != null) {
-                    return note.copy(content = encode(recovered))
+                    return FirestoreNoteWriteDecision.Allow(note.copy(content = encode(recovered)))
                 }
+                searchFrom = end + SUFFIX.length
             }
         }
-        if (note.syncSource == SyncSource.GWS_DRIVE.wireValue || !note.gwsFileId.isNullOrBlank()) {
-            val legacyFileMeta = NoteFileMetaCodec.decode(note.content)
-            val fallbackKind = if (note.gwsMimeType == NoteFormat.GOOGLE_FOLDER_MIME) {
-                DriveEntryKind.FOLDER
-            } else {
-                DriveEntryKind.MANAGED_FILE
-            }
-            val normalizedMeta = DriveEntryMetaV2(
-                kind = fallbackKind,
-                parentFolderId = legacyFileMeta?.parentFolderId,
-                fileSizeBytes = legacyFileMeta?.fileSizeBytes,
-                modifiedEpochMillis = legacyFileMeta?.modifiedEpochMillis,
-                thumbnailLink = legacyFileMeta?.thumbnailLink,
-                accessState = if (legacyFileMeta?.isTrashedOrMissing == true) {
-                    DriveAccessState.TRASHED
-                } else {
-                    DriveAccessState.OK
-                }
+        if (isLegacyAutoSyncedDriveNote(note) || NoteFileMetaCodec.decode(note.content) != null) {
+            return FirestoreNoteWriteDecision.RejectLegacyDriveNote(
+                "旧同期メモまたはv2メタデータ未付与のDriveレコードは既存データ保護のためFirestoreへ書き込みません。"
             )
-            return note.copy(content = encode(normalizedMeta))
         }
-        return note
+        return FirestoreNoteWriteDecision.Allow(note)
     }
 
     fun isV2DriveEntry(note: NoteItem): Boolean =

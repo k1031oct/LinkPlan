@@ -57,10 +57,8 @@ internal object DriveRemoteMapper {
         )
     }
 
-    fun markNoteAccessState(note: NoteItem, accessState: DriveAccessState): NoteItem {
-        val current = note.v2Meta ?: DriveEntryMetaV2(
-            kind = if (note.gwsMimeType == NoteFormat.GOOGLE_FOLDER_MIME) DriveEntryKind.FOLDER else DriveEntryKind.MANAGED_FILE
-        )
+    fun markNoteAccessState(note: NoteItem, accessState: DriveAccessState): NoteItem? {
+        val current = note.v2Meta ?: return null
         return note.copy(content = DriveMetaCodec.encode(current.copy(accessState = accessState)))
     }
 

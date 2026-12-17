@@ -4,30 +4,34 @@ import com.example.data.NoteMetadataPersistence
 import com.example.model.DriveAccessState
 import com.example.model.DriveDomainLogic
 import com.example.model.DriveEntryKind
-import com.example.model.DriveFolderTreeLogic
-import com.example.model.DriveMetaCodec
 import com.example.model.EntityLink
 import com.example.model.EntityType
-import com.example.model.FolderMoveCheck
-import com.example.model.FolderValidationResult
 import com.example.model.NoteFormat
 import com.example.model.NoteItem
 import com.example.model.RootFolderStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import retrofit2.HttpException
 import java.io.File
+
+data class FolderRefreshResult(
+    val fetchedCount: Int,
+    val pagesFetched: Int,
+    val isListingComplete: Boolean,
+    val warningMessage: String? = null
+)
 
 /**
  * Google Drive repository scoped strictly to `https://www.googleapis.com/auth/drive.file`:
- * - Manages the app-owned `LinkPlan` root folder and real Drive subfolders.
- * - Delegates binary uploads, Picker reference imports, and media previews to [LinkPlanDriveTransferOps].
+ * - Delegates root folder verification/recovery to [LinkPlanRootFolderOps].
+ * - Delegates folder create/rename/move to [LinkPlanFolderMutationOps].
+ * - Delegates binary uploads and trash cleanup to [LinkPlanDriveTransferOps].
+ * - Delegates Picker import, paginated full-text search, and media preview to [LinkPlanDriveQueryAndPreviewOps].
  * - Never writes file or note bodies to Firestore (metadata `[[lp:drv2:...]]` only).
  */
 class LinkPlanDriveRepository(
     internal val workspaceRepository: NoteMetadataPersistence,
-    private val rootFolderStore: LinkPlanRootFolderStore,
+    internal val rootFolderStore: LinkPlanRootFolderStore,
     internal val driveApi: GoogleDriveApi = GwsApiFactory.driveApi
 ) {
     internal fun bearer(token: String) = GwsApiFactory.bearer(token)
@@ -35,143 +39,56 @@ class LinkPlanDriveRepository(
     suspend fun ensureOrVerifyRootFolder(
         userId: String,
         accessToken: String
-    ): RootFolderStatus = withContext(Dispatchers.IO) {
-        val auth = bearer(accessToken)
-        val storedId = rootFolderStore.getRootFolderId(userId)
-        if (!storedId.isNullOrBlank()) {
-            return@withContext try {
-                val meta = driveApi.getFileMetadata(authHeader = auth, fileId = storedId)
-                if (meta.trashed == true || meta.mimeType != NoteFormat.GOOGLE_FOLDER_MIME) {
-                    RootFolderStatus.MissingNeedsRecovery(
-                        previousRootFolderId = storedId,
-                        reason = if (meta.trashed == true) {
-                            "LinkPlanフォルダがGoogleドライブのゴミ箱にあります。"
-                        } else {
-                            "保存済みのLinkPlanフォルダが見つかりません。"
-                        }
-                    )
-                } else {
-                    RootFolderStatus.Ready(
-                        rootFolderId = storedId,
-                        rootName = meta.name?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: DriveFolderTreeLogic.LINKPLAN_ROOT_FOLDER_NAME
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: HttpException) {
-                when (e.code()) {
-                    401 -> RootFolderStatus.AuthExpired("Googleアカウントの認証期限が切れました。再連携してください。")
-                    403, 404 -> RootFolderStatus.MissingNeedsRecovery(
-                        previousRootFolderId = storedId,
-                        reason = "LinkPlanフォルダが削除またはアクセス不可になりました。"
-                    )
-                    else -> RootFolderStatus.OfflineOrError("Driveフォルダを確認できませんでした（HTTP ${e.code()}）。")
-                }
-            } catch (e: Exception) {
-                RootFolderStatus.OfflineOrError(
-                    DriveRemoteMapper.friendlyDriveError(e, "Driveフォルダを確認できませんでした。")
-                )
-            }
-        }
-
-        // First setup on this device: search existing app-owned root via appProperties before creating
-        try {
-            val foundResp = driveApi.listFiles(
-                authHeader = auth,
-                query = DriveDomainLogic.buildRootFolderDiscoveryQuery(),
-                pageSize = 5
-            )
-            val existing = foundResp.files.orEmpty().firstOrNull {
-                it.trashed != true && it.mimeType == NoteFormat.GOOGLE_FOLDER_MIME && !it.id.isNullOrBlank()
-            }
-            if (existing != null) {
-                val resolvedId = existing.id!!
-                rootFolderStore.setRootFolderId(userId, resolvedId)
-                return@withContext RootFolderStatus.Ready(
-                    rootFolderId = resolvedId,
-                    rootName = existing.name ?: DriveFolderTreeLogic.LINKPLAN_ROOT_FOLDER_NAME
-                )
-            }
-            val created = createRootFolderOnDrive(auth)
-            rootFolderStore.setRootFolderId(userId, created.rootFolderId)
-            created
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpException) {
-            when (e.code()) {
-                401, 403 -> RootFolderStatus.AuthExpired("Googleドライブへのアクセス権限を確認・再連携してください。")
-                else -> RootFolderStatus.OfflineOrError("LinkPlanフォルダの準備に失敗しました（HTTP ${e.code()}）。")
-            }
-        } catch (e: Exception) {
-            RootFolderStatus.OfflineOrError(
-                DriveRemoteMapper.friendlyDriveError(e, "LinkPlanフォルダの準備に失敗しました。")
-            )
-        }
-    }
+    ): RootFolderStatus = LinkPlanRootFolderOps.ensureOrVerifyRootFolder(this, userId, accessToken)
 
     suspend fun recreateRootFolderForRecovery(
         userId: String,
         accessToken: String
-    ): Result<RootFolderStatus.Ready> = withContext(Dispatchers.IO) {
-        try {
-            val created = createRootFolderOnDrive(bearer(accessToken))
-            rootFolderStore.setRootFolderId(userId, created.rootFolderId)
-            Result.success(created)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    private suspend fun createRootFolderOnDrive(auth: String): RootFolderStatus.Ready {
-        val created = driveApi.createMetadataFile(
-            authHeader = auth,
-            metadata = GwsDriveFileDto(
-                name = DriveFolderTreeLogic.LINKPLAN_ROOT_FOLDER_NAME,
-                mimeType = NoteFormat.GOOGLE_FOLDER_MIME,
-                appProperties = mapOf(
-                    DriveFolderTreeLogic.APP_PROP_ROLE to DriveFolderTreeLogic.ROLE_ROOT,
-                    DriveFolderTreeLogic.APP_PROP_SCHEMA to "2"
-                )
-            )
-        )
-        val newId = created.id?.trim()?.takeIf { it.isNotEmpty() }
-            ?: throw DriveFolderAccessException("LinkPlanルートフォルダの作成結果が不正です。")
-        return RootFolderStatus.Ready(
-            rootFolderId = newId,
-            rootName = created.name ?: DriveFolderTreeLogic.LINKPLAN_ROOT_FOLDER_NAME
-        )
-    }
+    ): Result<RootFolderStatus.Ready> = LinkPlanRootFolderOps.recreateRootFolderForRecovery(this, userId, accessToken)
 
     suspend fun refreshFolderChildren(
         userId: String,
         accessToken: String,
         folderId: String,
         existingNotes: List<NoteItem>,
-        existingLinks: List<EntityLink>
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+        existingLinks: List<EntityLink>,
+        pageSize: Int = DEFAULT_FOLDER_PAGE_SIZE,
+        maxPages: Int = DEFAULT_MAX_FOLDER_LIST_PAGES
+    ): Result<FolderRefreshResult> = withContext(Dispatchers.IO) {
         try {
             val auth = bearer(accessToken)
             val existingByFileId = existingNotes
                 .filter { !it.gwsFileId.isNullOrBlank() && it.isV2DriveEntry }
                 .associateBy { it.gwsFileId!! }
 
+            val safePageSize = pageSize.coerceIn(1, 1000)
+            val safeMaxPages = maxPages.coerceAtLeast(1)
             val remoteChildren = mutableListOf<GwsDriveFileDto>()
+            val seenPageTokens = HashSet<String>()
             var pageToken: String? = null
             var pages = 0
-            do {
+            var listingComplete = false
+
+            while (true) {
                 val resp = driveApi.listFiles(
                     authHeader = auth,
                     query = DriveDomainLogic.buildFolderChildrenQuery(folderId),
-                    pageSize = 100,
+                    pageSize = safePageSize,
                     pageToken = pageToken
                 )
                 remoteChildren += resp.files.orEmpty()
-                pageToken = resp.nextPageToken?.takeIf { it.isNotBlank() }
                 pages++
-            } while (pageToken != null && pages < 5)
+                val nextToken = resp.nextPageToken?.trim()?.takeIf { it.isNotEmpty() }
+                if (nextToken == null) {
+                    listingComplete = true
+                    break
+                }
+                if (pages >= safeMaxPages || !seenPageTokens.add(nextToken)) {
+                    listingComplete = false
+                    break
+                }
+                pageToken = nextToken
+            }
 
             val upserts = mutableListOf<Pair<NoteItem, Boolean>>()
             val seenIds = HashSet<String>()
@@ -195,27 +112,42 @@ class LinkPlanDriveRepository(
                 }
             }
 
-            // Reconcile entries previously recorded under this folder that disappeared on Drive
+            // Only reconcile disappearances (delete or MISSING) when full enumeration is proven.
             val deleteIds = mutableListOf<String>()
-            for (local in existingNotes) {
-                val meta = local.v2Meta ?: continue
-                val fid = local.gwsFileId?.takeIf { it.isNotBlank() } ?: continue
-                if (meta.parentFolderId != folderId || fid in seenIds) continue
-                if (meta.kind == DriveEntryKind.IMPORTED_FILE) continue
-                val hasLinks = existingLinks.any { it.connects(EntityType.NOTE, local.id) }
-                if (hasLinks) {
-                    if (meta.accessState == DriveAccessState.OK) {
-                        upserts += (DriveRemoteMapper.markNoteAccessState(local, DriveAccessState.MISSING) to false)
+            if (listingComplete) {
+                for (local in existingNotes) {
+                    val meta = local.v2Meta ?: continue
+                    val fid = local.gwsFileId?.takeIf { it.isNotBlank() } ?: continue
+                    if (meta.parentFolderId != folderId || fid in seenIds) continue
+                    if (meta.kind == DriveEntryKind.IMPORTED_FILE) continue
+                    val hasLinks = existingLinks.any { it.connects(EntityType.NOTE, local.id) }
+                    if (hasLinks) {
+                        if (meta.accessState == DriveAccessState.OK) {
+                            DriveRemoteMapper.markNoteAccessState(local, DriveAccessState.MISSING)?.let { updated ->
+                                upserts += (updated to false)
+                            }
+                        }
+                    } else {
+                        deleteIds += local.id
                     }
-                } else {
-                    deleteIds += local.id
                 }
             }
 
             if (upserts.isNotEmpty() || deleteIds.isNotEmpty()) {
                 workspaceRepository.applyNotesDiffBatch(userId, upserts, deleteIds).getOrThrow()
             }
-            Result.success(Unit)
+            Result.success(
+                FolderRefreshResult(
+                    fetchedCount = seenIds.size,
+                    pagesFetched = pages,
+                    isListingComplete = listingComplete,
+                    warningMessage = if (!listingComplete) {
+                        "このフォルダの項目数が上限を超えたため一部のみ反映しました。既存の記録は保護され、消失判定は実行していません。"
+                    } else {
+                        null
+                    }
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -229,39 +161,9 @@ class LinkPlanDriveRepository(
         parentFolderId: String,
         rawName: String,
         siblingFolderNames: Collection<String>
-    ): Result<NoteItem> = withContext(Dispatchers.IO) {
-        try {
-            val validation = DriveFolderTreeLogic.validateFolderName(rawName, siblingFolderNames)
-            if (validation is FolderValidationResult.Invalid) {
-                throw IllegalArgumentException(validation.message)
-            }
-            val cleanName = (validation as FolderValidationResult.Valid).normalizedName
-            val created = driveApi.createMetadataFile(
-                authHeader = bearer(accessToken),
-                metadata = GwsDriveFileDto(
-                    name = cleanName,
-                    mimeType = NoteFormat.GOOGLE_FOLDER_MIME,
-                    parents = listOf(parentFolderId),
-                    appProperties = mapOf(
-                        DriveFolderTreeLogic.APP_PROP_ROLE to DriveFolderTreeLogic.ROLE_FOLDER,
-                        DriveFolderTreeLogic.APP_PROP_SCHEMA to "2"
-                    )
-                )
-            )
-            val note = DriveRemoteMapper.toDriveNoteItem(
-                userId = userId,
-                dto = created,
-                kind = DriveEntryKind.FOLDER,
-                parentFolderId = parentFolderId
-            ) ?: throw IllegalStateException("フォルダ情報を取得できませんでした。")
-            workspaceRepository.saveNote(userId, note, createWithExplicitId = true).getOrThrow()
-            Result.success(note)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    ): Result<NoteItem> = LinkPlanFolderMutationOps.createSubfolder(
+        this, userId, accessToken, parentFolderId, rawName, siblingFolderNames
+    )
 
     suspend fun renameEntry(
         userId: String,
@@ -269,36 +171,9 @@ class LinkPlanDriveRepository(
         note: NoteItem,
         rawNewName: String,
         siblingFolderNames: Collection<String> = emptyList()
-    ): Result<NoteItem> = withContext(Dispatchers.IO) {
-        try {
-            val meta = note.v2Meta ?: throw IllegalStateException("対象データが見つかりません。")
-            val fileId = note.gwsFileId?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("DriveファイルIDが未設定です。")
-            val cleanName = if (meta.kind == DriveEntryKind.FOLDER) {
-                when (val v = DriveFolderTreeLogic.validateFolderName(rawNewName, siblingFolderNames, note.title)) {
-                    is FolderValidationResult.Invalid -> throw IllegalArgumentException(v.message)
-                    is FolderValidationResult.Valid -> v.normalizedName
-                }
-            } else {
-                DriveDomainLogic.sanitizeDisplayFileName(rawNewName, "file", "").take(180)
-            }
-            val updatedDto = driveApi.updateFileMetadata(
-                authHeader = bearer(accessToken),
-                fileId = fileId,
-                metadata = GwsDriveFileDto(name = cleanName)
-            )
-            val updatedNote = note.copy(
-                title = (updatedDto.name ?: cleanName).take(200),
-                gwsWebViewLink = updatedDto.webViewLink ?: note.gwsWebViewLink
-            )
-            workspaceRepository.saveNote(userId, updatedNote).getOrThrow()
-            Result.success(updatedNote)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    ): Result<NoteItem> = LinkPlanFolderMutationOps.renameEntry(
+        this, userId, accessToken, note, rawNewName, siblingFolderNames
+    )
 
     suspend fun moveEntry(
         userId: String,
@@ -307,42 +182,9 @@ class LinkPlanDriveRepository(
         targetParentFolderId: String,
         rootFolderId: String,
         allNotes: List<NoteItem>
-    ): Result<NoteItem> = withContext(Dispatchers.IO) {
-        try {
-            val meta = note.v2Meta ?: throw IllegalStateException("対象データが見つかりません。")
-            val fileId = note.gwsFileId?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("DriveファイルIDが未設定です。")
-            val foldersById = DriveFolderTreeLogic.buildFoldersById(allNotes)
-            val check = if (meta.kind == DriveEntryKind.FOLDER) {
-                DriveFolderTreeLogic.canMoveFolder(fileId, targetParentFolderId, rootFolderId, foldersById)
-            } else {
-                DriveFolderTreeLogic.canMoveFile(note, targetParentFolderId, rootFolderId, foldersById)
-            }
-            if (check is FolderMoveCheck.Rejected) {
-                throw IllegalArgumentException(check.reason)
-            }
-            val oldParent = meta.parentFolderId?.takeIf { it.isNotBlank() && it != targetParentFolderId }
-            val updatedDto = driveApi.updateFileMetadata(
-                authHeader = bearer(accessToken),
-                fileId = fileId,
-                addParents = targetParentFolderId,
-                removeParents = oldParent,
-                metadata = GwsDriveFileDto()
-            )
-            val updatedMeta = meta.copy(
-                parentFolderId = targetParentFolderId,
-                modifiedEpochMillis = updatedDto.modifiedTime?.let { GwsDateParsing.parseIsoDateTime(it) }
-                    ?: System.currentTimeMillis()
-            )
-            val updatedNote = note.copy(content = DriveMetaCodec.encode(updatedMeta))
-            workspaceRepository.saveNote(userId, updatedNote).getOrThrow()
-            Result.success(updatedNote)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    ): Result<NoteItem> = LinkPlanFolderMutationOps.moveEntry(
+        this, userId, accessToken, note, targetParentFolderId, rootFolderId, allNotes
+    )
 
     suspend fun trashEntry(
         userId: String,
@@ -375,13 +217,17 @@ class LinkPlanDriveRepository(
         accessToken: String,
         fileIds: List<String>,
         existingNotes: List<NoteItem>
-    ): Result<PickerImportSummary> = LinkPlanDriveTransferOps.importPickedFiles(this, userId, accessToken, fileIds, existingNotes)
+    ): Result<PickerImportSummary> =
+        LinkPlanDriveQueryAndPreviewOps.importPickedFiles(this, userId, accessToken, fileIds, existingNotes)
 
     suspend fun queryScopedFullTextIds(
         accessToken: String,
         query: String,
-        knownFileIds: Set<String>
-    ): Result<Set<String>> = LinkPlanDriveTransferOps.queryScopedFullTextIds(this, accessToken, query, knownFileIds)
+        knownFileIds: Set<String>,
+        pageSize: Int = LinkPlanDriveQueryAndPreviewOps.DEFAULT_SEARCH_PAGE_SIZE,
+        maxPages: Int = LinkPlanDriveQueryAndPreviewOps.DEFAULT_MAX_SEARCH_PAGES
+    ): Result<ScopedFullTextSearchResult> =
+        LinkPlanDriveQueryAndPreviewOps.queryScopedFullTextIds(this, accessToken, query, knownFileIds, pageSize, maxPages)
 
     suspend fun inspectOrDownloadMediaForPreview(
         userId: String,
@@ -390,7 +236,12 @@ class LinkPlanDriveRepository(
         fileId: String,
         mimeType: String,
         targetFile: File
-    ): Result<File?> = LinkPlanDriveTransferOps.inspectOrDownloadMediaForPreview(
+    ): Result<File?> = LinkPlanDriveQueryAndPreviewOps.inspectOrDownloadMediaForPreview(
         this, userId, accessToken, note, fileId, mimeType, targetFile
     )
+
+    companion object {
+        const val DEFAULT_FOLDER_PAGE_SIZE = 100
+        const val DEFAULT_MAX_FOLDER_LIST_PAGES = 100
+    }
 }

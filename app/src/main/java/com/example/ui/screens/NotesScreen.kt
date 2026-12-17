@@ -1,31 +1,22 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.DriveDomainLogic
 import com.example.model.DriveFolderTreeLogic
@@ -156,23 +147,7 @@ fun NotesScreen(
 
         if (workspaceState.sectionTab == NotesSectionTab.FOLDERS && !searchActive && workspaceState.rootStatus is RootFolderStatus.Ready) {
             item(key = "breadcrumbs") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    breadcrumbs.forEachIndexed { idx, seg ->
-                        val isLast = idx == breadcrumbs.lastIndex
-                        Text(
-                            text = seg.name,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isLast) MaterialTheme.colorScheme.onSurface else lpColors.noteAccent,
-                            modifier = Modifier.clickable(enabled = !isLast) { onOpenFolder(seg.folderId) }.padding(horizontal = 4.dp, vertical = 4.dp)
-                        )
-                        if (!isLast) Text("/", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                DriveFolderBreadcrumbBar(breadcrumbs = breadcrumbs, onOpenFolder = onOpenFolder)
             }
         }
 
@@ -294,20 +269,25 @@ fun NotesScreen(
         }
     }
 
-    if (showCreateFolderDialog && activeFolderId.isNotBlank()) {
-        CreateSubfolderDialog(
-            parentFolderName = DriveFolderTreeLogic.formatFolderPath(rootId, folderId = activeFolderId, foldersById = foldersById),
-            onCreate = { name -> onCreateSubfolder(activeFolderId, name, siblingFolderNames) },
-            onDismiss = { showCreateFolderDialog = false }
-        )
-    }
-    renameTarget?.let { target ->
-        RenameEntryDialog(entry = target, onRename = { next -> onRenameEntry(target, next, siblingFolderNames) }, onDismiss = { renameTarget = null })
-    }
-    deleteTarget?.let { target ->
-        DeleteEntryConfirmDialog(target, snapshot.notes, snapshot.links, onConfirmDelete = { onDeleteEntry(target) }, onDismiss = { deleteTarget = null })
-    }
-    moveDialogState?.let { mvState ->
-        MoveEntryFolderDialog(mvState, rootId, foldersById, onSelectMoveTargetParent, onConfirmMove, onDismissMoveDialog)
-    }
+    NotesWorkspaceDialogHost(
+        showCreateFolderDialog = showCreateFolderDialog,
+        activeFolderId = activeFolderId,
+        rootId = rootId,
+        foldersById = foldersById,
+        siblingFolderNames = siblingFolderNames,
+        renameTarget = renameTarget,
+        deleteTarget = deleteTarget,
+        moveDialogState = moveDialogState,
+        allNotes = snapshot.notes,
+        allLinks = snapshot.links,
+        onCreateSubfolder = onCreateSubfolder,
+        onDismissCreateFolder = { showCreateFolderDialog = false },
+        onRenameEntry = onRenameEntry,
+        onDismissRename = { renameTarget = null },
+        onDeleteEntry = onDeleteEntry,
+        onDismissDelete = { deleteTarget = null },
+        onSelectMoveTargetParent = onSelectMoveTargetParent,
+        onConfirmMove = onConfirmMove,
+        onDismissMoveDialog = onDismissMoveDialog
+    )
 }

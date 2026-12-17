@@ -1,15 +1,12 @@
 package com.example.viewmodel
 
 import android.content.Context
-import android.net.Uri
-import com.example.data.gws.DriveMediaCache
 import com.example.data.gws.DriveNoteBodyManager
 import com.example.data.gws.DriveRemoteMapper
 import com.example.data.gws.LinkPlanDriveRepository
 import com.example.data.gws.NoteBodyLoadState
 import com.example.data.gws.isHttpUnauthorized401
 import com.example.data.pdf.AndroidPdfGenerator
-import com.example.model.CreationSaveStatus
 import com.example.model.DriveCreationBoardState
 import com.example.model.DriveDomainLogic
 import com.example.model.FolderCreateAttribute
@@ -17,15 +14,14 @@ import com.example.model.NoteFormat
 import com.example.model.NoteItem
 import com.example.model.PdfCreateMethod
 import com.example.model.PdfCreationLogic
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
 /**
- * Executes file creation/generation (Photos-to-PDF, Memo-to-PDF, Scanned PDF, Photo, or File)
- * from [DriveCreationBoardState] and uploads it strictly into the selected LinkPlan Drive folder.
+ * Executes generated PDF uploads (Photos-to-PDF, Memo-to-PDF) and delegates pending-file
+ * uploads to [DrivePendingFilesUploadOps] strictly into the selected LinkPlan Drive folder.
  */
 class DriveCreationBoardExecutor(
     private val currentUserId: String,
@@ -55,7 +51,6 @@ class DriveCreationBoardExecutor(
             )
         }
 
-        // Single-output PDF (Photos-to-PDF or Memo-to-PDF) when pendingFiles is empty
         if (initialState.selectedAttribute == FolderCreateAttribute.PDF &&
             (initialState.pdfMethod == PdfCreateMethod.PHOTOS_TO_PDF ||
                 initialState.pdfMethod == PdfCreateMethod.MEMO_TO_PDF)
@@ -70,7 +65,9 @@ class DriveCreationBoardExecutor(
             )
         }
 
-        return executePendingFilesUpload(
+        return DrivePendingFilesUploadOps.execute(
+            currentUserId = currentUserId,
+            driveRepository = driveRepository,
             appContext = appContext,
             accessToken = accessToken,
             state = initialState,
@@ -200,119 +197,6 @@ class DriveCreationBoardExecutor(
         } finally {
             runCatching { if (tempOutFile.exists()) tempOutFile.delete() }
         }
-    }
-
-    private suspend fun executePendingFilesUpload(
-        appContext: Context,
-        accessToken: String,
-        state: DriveCreationBoardState,
-        targetFolderId: String
-    ): ExecutionOutcome {
-        if (state.pendingFiles.isEmpty()) {
-            return ExecutionOutcome(
-                nextState = state.copy(
-                    isBusy = false,
-                    errorMessage = "保存するファイルが選択されていません。"
-                )
-            )
-        }
-
-        val updatedItems = state.pendingFiles.toMutableList()
-        val created = mutableListOf<NoteItem>()
-        var authExpired: String? = null
-        val singleItemMode = updatedItems.size == 1 && state.editableOutputName.isNotBlank()
-
-        for (i in updatedItems.indices) {
-            val item = updatedItems[i]
-            if (item.status == CreationSaveStatus.SUCCEEDED) continue
-            val rawName = if (singleItemMode) state.editableOutputName else item.editableName
-            val cleanName = if (state.selectedAttribute == FolderCreateAttribute.PDF) {
-                PdfCreationLogic.normalizePdfFileName(rawName, "document")
-            } else {
-                DriveDomainLogic.sanitizeDisplayFileName(rawName, "file", "")
-            }
-            val allowSame = item.allowSameNameConfirmed || (singleItemMode && state.allowOutputSameNameConfirmed)
-            if (!allowSame) {
-                val dupRes = driveRepository.findDuplicateNamesInFolder(accessToken, targetFolderId, cleanName)
-                if (dupRes.isFailure) {
-                    val err = dupRes.exceptionOrNull()!!
-                    if (isHttpUnauthorized401(err)) authExpired = DriveRemoteMapper.friendlyDriveError(err, "")
-                    updatedItems[i] = item.copy(
-                        status = CreationSaveStatus.FAILED,
-                        errorMessage = DriveRemoteMapper.friendlyDriveError(err, "重複確認に失敗しました。")
-                    )
-                    continue
-                }
-                val existing = dupRes.getOrDefault(emptyList())
-                if (existing.any { it.equals(cleanName, ignoreCase = true) }) {
-                    val suggestion = DriveDomainLogic.suggestUniqueFileName(cleanName, existing)
-                    updatedItems[i] = item.copy(
-                        editableName = cleanName,
-                        status = CreationSaveStatus.DUPLICATE_CONFLICT,
-                        duplicateSuggestion = suggestion,
-                        errorMessage = "同名ファイルが存在します（上書きしません）。"
-                    )
-                    continue
-                }
-            }
-
-            val bytes = try {
-                withContext(Dispatchers.IO) {
-                    DriveMediaCache.readBytesFromUri(appContext, Uri.parse(item.localUriString))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                updatedItems[i] = item.copy(
-                    status = CreationSaveStatus.FAILED,
-                    errorMessage = e.localizedMessage ?: "端末ファイルを読み込めませんでした。"
-                )
-                continue
-            }
-
-            driveRepository.uploadManagedBinaryFile(
-                userId = currentUserId,
-                accessToken = accessToken,
-                parentFolderId = targetFolderId,
-                fileName = cleanName,
-                mimeType = item.mimeType,
-                bytes = bytes,
-                uploadId = item.id
-            ).fold(
-                onSuccess = { saved ->
-                    created += saved
-                    updatedItems[i] = item.copy(
-                        editableName = saved.title,
-                        duplicateSuggestion = null,
-                        status = CreationSaveStatus.SUCCEEDED,
-                        errorMessage = null
-                    )
-                },
-                onFailure = { err ->
-                    if (isHttpUnauthorized401(err)) authExpired = DriveRemoteMapper.friendlyDriveError(err, "")
-                    updatedItems[i] = item.copy(
-                        status = CreationSaveStatus.FAILED,
-                        errorMessage = DriveRemoteMapper.friendlyDriveError(err, "アップロードに失敗しました。")
-                    )
-                }
-            )
-        }
-
-        val allOk = updatedItems.isNotEmpty() && updatedItems.all { it.status == CreationSaveStatus.SUCCEEDED }
-        val firstErr = updatedItems.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
-        val singleSuggestion = if (updatedItems.size == 1) updatedItems.first().duplicateSuggestion else null
-        return ExecutionOutcome(
-            nextState = state.copy(
-                isBusy = false,
-                pendingFiles = updatedItems,
-                outputDuplicateSuggestion = singleSuggestion,
-                completedSuccessfully = allOk,
-                errorMessage = if (allOk) null else firstErr,
-                statusMessage = if (allOk) "${created.size}件を「${state.targetFolderPath}」へ保存しました" else null
-            ),
-            createdNotes = created,
-            authExpiredMessage = authExpired
-        )
     }
 
     private fun failureOutcome(

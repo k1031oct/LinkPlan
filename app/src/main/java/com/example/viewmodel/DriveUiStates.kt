@@ -23,6 +23,7 @@ data class DriveWorkspaceUiState(
     val searchQuery: String = "",
     val searchMode: NoteSearchScopeMode = NoteSearchScopeMode.FILENAME_ONLY,
     val fullTextHitIds: Set<String> = emptySet(),
+    val isFullTextTruncated: Boolean = false,
     val isRefreshingFolder: Boolean = false,
     val isSearchingFullText: Boolean = false,
     val isImportingFromPicker: Boolean = false,

@@ -84,10 +84,9 @@ class DriveNoteBodyManager(
         try {
             val meta = driveApi.getFileMetadata(authHeader = auth, fileId = fileId)
             if (meta.trashed == true) {
-                workspaceRepository.saveNote(
-                    userId,
-                    DriveRemoteMapper.markNoteAccessState(note, DriveAccessState.TRASHED)
-                )
+                DriveRemoteMapper.markNoteAccessState(note, DriveAccessState.TRASHED)?.let { updated ->
+                    workspaceRepository.saveNote(userId, updated)
+                }
                 return@withContext NoteBodyLoadState.FailedLocked(
                     noteId = note.id,
                     gwsFileId = fileId,
@@ -126,10 +125,9 @@ class DriveNoteBodyManager(
             }
             // Refresh OK state if previously flagged broken
             if (note.v2Meta?.accessState != null && note.v2Meta?.accessState != DriveAccessState.OK) {
-                workspaceRepository.saveNote(
-                    userId,
-                    DriveRemoteMapper.markNoteAccessState(note, DriveAccessState.OK)
-                )
+                DriveRemoteMapper.markNoteAccessState(note, DriveAccessState.OK)?.let { updated ->
+                    workspaceRepository.saveNote(userId, updated)
+                }
             }
             NoteBodyLoadState.Loaded(
                 noteId = note.id,
@@ -142,7 +140,9 @@ class DriveNoteBodyManager(
         } catch (e: Exception) {
             val accessState = DriveRemoteMapper.classifyHttpAccessState(e)
             if (accessState != null) {
-                workspaceRepository.saveNote(userId, DriveRemoteMapper.markNoteAccessState(note, accessState))
+                DriveRemoteMapper.markNoteAccessState(note, accessState)?.let { updated ->
+                    workspaceRepository.saveNote(userId, updated)
+                }
             }
             NoteBodyLoadState.FailedLocked(
                 noteId = note.id,

@@ -1,3 +1,4 @@
+import com.android.build.api.variant.HostTestBuilder
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
 plugins {
@@ -18,8 +19,6 @@ android {
     targetSdk = 36
     versionCode = 12
     versionName = "2.0"
-    manifestPlaceholders["MAPS_API_KEY"] =
-      providers.environmentVariable("MAPS_API_KEY").orElse("YOUR_GOOGLE_MAPS_API_KEY").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -71,6 +70,20 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    // Secrets Gradle Plugin v2.0.1 populates manifestPlaceholders on app variants only and does
+    // not populate AGP 9 hostTests (processDebugUnitTestManifest). Propagate lazily to UNIT_TEST
+    // only so defaultConfig never overrides Secrets (.env > .env.example) in app variants.
+    variant.hostTests[HostTestBuilder.UNIT_TEST_TYPE]
+      ?.manifestPlaceholders
+      ?.put(
+        "MAPS_API_KEY",
+        variant.manifestPlaceholders.getting("MAPS_API_KEY").orElse("YOUR_GOOGLE_MAPS_API_KEY")
+      )
   }
 }
 

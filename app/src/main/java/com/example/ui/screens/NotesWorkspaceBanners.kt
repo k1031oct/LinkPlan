@@ -178,6 +178,18 @@ internal fun NotesSearchAndFilterBar(
                     }
                 }
             }
+            if (workspaceState.searchMode == NoteSearchScopeMode.FILENAME_AND_BODY && workspaceState.isFullTextTruncated) {
+                Text(
+                    text = "本文検索は上限件数までの部分結果です。より具体的な語句で絞り込んでください。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RectangleShape)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("fulltext_truncated_notice")
+                )
+            }
         }
         MinimalNoteCategoryIndicator(selectedCategory = workspaceState.filterCategory, onSelectCategory = onFilterCategoryChange)
     }
