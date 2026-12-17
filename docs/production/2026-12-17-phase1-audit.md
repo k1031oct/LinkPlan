@@ -4,10 +4,12 @@
 - **監査基準コミット (`main`)**: `04401f2c0a55f22ffc2203489d46239f18f9a8b0` (`feat(maps): integrate Google Maps SDK and Places API support`)
 - **作業ブランチ**: `production/linkplan-audit`
 - **対象バージョン**: `versionCode = 12` / `versionName = "2.0"`
-- **方針前提**:
-  - 無料 + 買い切り Pro（非消費型）、広告なし、家族共有は範囲外。
-  - 価格・無料添付/リンク上限・無料テーマ種別・ProのPlaces月上限の具体値は未決定（本レポートでも固定しない）。
-  - 課金SDK導入・機能制限実装・Firebase/GCP/Play Console設定変更・署名鍵作成は実施しない。
+- **方針前提（確定済み Free / Pro 境界）**:
+  - 無料 + 買い切り Pro（**980円・非消費型**）、広告なし、家族共有は範囲外。
+  - **無料（Free）**: 時間軸サマリ、カレンダー、**繰り返しを含むタスク**、メモ、GWS 同期、マップと場所登録、**添付・リンクは 1 件につき 10 まで**、**テーマ 3 種（ペーパー／フォレスト／スレート。ライト／ダーク／システムはすべて無料）**、**PDF・画像の一覧・表示・ファイル名検索**、**Nominatim 中心の場所検索**（Google 検索は共有無料枠の範囲）。
+  - **Pro（980円買い切り）**: **添付・リンク無制限**、**親子タスク**、**PDF・画像の全文検索**、**テーマ全種（全 5 種：無料 3 種＋テラコッタ／コバルト）**、**Google 場所検索は月 30 回（後から変えられる形）**で超過時は **Nominatim へフォールバック**。
+  - **既存データ保護**: 既存データは無料上限を超えていても隠したり消したりしない。
+  - 第1段階では設計と監査のみとし、課金 SDK 導入・機能制限実装・Firebase/GCP/Play Console 設定変更・署名鍵作成は実施しない。
 
 ---
 
@@ -225,21 +227,22 @@ debug {
 
 ## 5. A案（無料＋買い切り Pro）実装設計
 
-※本フェーズでは設計のみを行い、課金 SDK 導入・機能制限実装は行わない。未決定パラメータはすべて `<未決定>` として定数設計上も分離する。
+※本フェーズでは設計のみを行い、課金 SDK 導入・機能制限実装は行わない。確定した Free／Pro 境界および上限値を反映しつつ、Google Places 月次上限（初期値 30 回）は**アプリ再ビルドなしで後から変更できる設定構造**として設計する。
 
 ### 5.1 権利判定の正本設計（Single Source of Truth）
 
-UI や各画面に `if (isPro)` を散在させず、ドメイン層に**1か所の正本（`EntitlementPolicy`）**を置き、すべての機能ゲート（ViewModel の書き込み前検証＋UI の表示判定）が同じ正本を参照する構成とする。
+UI や各画面に `if (isPro)` を散在させず、ドメイン層に**1か所の正本（`EntitlementPolicy`）**を置き、すべての機能ゲート（ViewModel の書き込み前検証＋UI の表示判定＋検索クエリ生成）が同じ正本を参照する構成とする。
 
 ```mermaid
 flowchart LR
-    Billing["PlayBillingDataSource<br/>(BillingClient INAPP)"] --> Repo["EntitlementRepository<br/>(正本 StateFlow)"]
+    Billing["PlayBillingDataSource<br/>(BillingClient INAPP / 980円)"] --> Repo["EntitlementRepository<br/>(正本 StateFlow)"]
     Cache["EntitlementLocalCache<br/>(オフライン猶予キャッシュ)"] <--> Repo
-    Config["PlanLimitsConfig<br/>(未決定上限値を集約)"] --> Policy["EntitlementPolicy<br/>(権利判定の唯一の正本)"]
+    Config["PlanLimitsConfig<br/>(既定値＋動的設定: Places月30回等)"] --> Policy["EntitlementPolicy<br/>(権利判定の唯一の正本)"]
     Repo --> Policy
     Policy --> VM["LinkPlanViewModel<br/>(操作前ガード)"]
     Policy --> UI["Compose UI<br/>(ロック表示 / 案内)"]
-    Policy --> Places["PlacesSearchCoordinator<br/>(Pro優先 + 月上限 + Nominatimフォールバック)"]
+    Policy --> Drive["DriveDomainLogic<br/>(PDF/画像: ファイル名検索 vs 全文検索)"]
+    Policy --> Places["PlacesSearchCoordinator<br/>(Pro優先・月30回可変 + Nominatimフォールバック)"]
 ```
 
 #### コア型設計（`model/Entitlement.kt` 案）
@@ -265,22 +268,27 @@ data class EntitlementSnapshot(
     val isPro: Boolean get() = tier == PlanTier.PRO
 }
 
-// 未決定パラメータはコード内にハードコードせず単一設定オブジェクトへ分離
+/**
+ * プラン上限の単一設定正本。
+ * proPlacesMonthlyLimit は初期値 30 としつつ、サーバー設定／Remote Config から
+ * 動的上書き可能な構造にして、運用後にコード改変なしで調整できるようにする。
+ */
 data class PlanLimitsConfig(
-    val freeAttachmentLimit: Int,            // <未決定>（単位: エンティティあたり or 総数も要確定）
-    val freeLinkLimit: Int,                  // <未決定>
-    val freeAllowedThemes: Set<AppThemeId>,  // <未決定>（例: PAPER のみ等、後日確定）
-    val proPlacesMonthlyLimit: Int,          // <未決定>（Proの月間Google Places上限）
-    val freePlacesSharedTierEnabled: Boolean // 共有無料枠内でのみ許可
+    val freeMaxAttachmentsAndLinksPerItem: Int = 10, // 1アイテム（予定・タスク・メモ・場所）につき10まで
+    val freeAllowedThemes: Set<AppThemeId> = setOf(
+        AppThemeId.PAPER,
+        AppThemeId.FOREST,
+        AppThemeId.SLATE
+    ), // ライト／ダーク／システム (ThemeMode) は全ユーザー無料
+    val proPlacesMonthlyLimit: Int = 30, // 初期値30回/月（後から変更可能な動的設定を優先適用）
+    val freePlacesSharedTierEnabled: Boolean = true // 無料はNominatim中心、Google検索は共有無料枠の範囲内
 )
 
 enum class GatedFeature {
-    UNLIMITED_ATTACHMENTS,
-    UNLIMITED_LINKS,
+    UNLIMITED_ATTACHMENTS_AND_LINKS,
     SUBTASKS,
-    RECURRING_TASKS,
-    MEDIA_SEARCH_PDF_IMAGE,
-    ALL_THEMES,
+    MEDIA_FULLTEXT_SEARCH_PDF_IMAGE,
+    PRO_THEMES,
     PRO_GOOGLE_PLACES_SEARCH
 }
 
@@ -294,21 +302,21 @@ sealed interface FeatureAccessDecision {
 }
 ```
 
-#### 既存コードとの接続ポイント（フック箇所）
+#### 既存コードとの接続ポイント（確定仕様マッピング）
 
-| 機能 | 既存コード箇所 | 無料時の扱い（既存データ保護前提） | Pro時の扱い |
+| 機能 | 既存コード箇所 | 無料（Free）時の扱い（既存データ保護前提） | Pro（980円買い切り）時の扱い |
 | --- | --- | --- | --- |
-| 添付・リンク無制限 | `LinkPlanViewModel.kt:2415` (`attachUnifiedItemsToEntity`), `:2477` (`linkEntities`), `LinkPlanComponents.kt:256-305` | 新規追加時のみ `EntitlementPolicy` で上限（`<未決定>`）判定。上限到達時は追加を止め案内を表示 | 無制限 |
-| 親子タスク | `LinkPlanViewModel.kt:1093` (`addSubtask`), `TasksScreen.kt`, `TaskEditorSheet.kt` | 新規子タスク作成のみ制限。既存の子タスク表示・完了・編集・解除・削除は常に可能 | 利用可能 |
-| 繰り返しタスク | `LinkPlanViewModel.kt:991` (`saveTask`), `TaskRecurrenceSection.kt` | 新規繰り返し設定の有効化を制限。既存繰り返しタスクの表示・編集・完了・**繰り返し停止 (`stopTaskRecurrence`)** は常に可能 | 利用可能 |
-| PDF／画像検索 | `NotesScreen.kt:121-142`, `NoteAttachmentPickerSheet.kt`, `LinkPlanViewModel.kt:1378` (`refreshDriveBrowse`), `DriveDomainLogic.kt:184` | PDF/画像カテゴリでの検索・Drive `fullText` 検索を制限（既存のPDF/画像アイテム一覧表示・プレビュー閲覧・添付解除は維持） | 利用可能 |
-| テーマ全種 | `LinkPlanViewModel.kt:537` (`setAppTheme`), `SettingsSheet.kt:180-204` (`ThemeOptionTile`) | `freeAllowedThemes`（`<未決定>`）のみ選択可。ライト／ダーク／システム (`ThemeMode`) は無料でも全種利用可 | 全5種利用可 |
-| Google 場所検索 | `PlacesSearchRepository.kt`, `LinkPlanViewModel.kt:2158-2310` | Nominatim 中心。共有無料枠に余裕がある場合のみ Google 検索、上限超過・枠枯渇時は Nominatim へ自動フォールバック | Pro 優先＋月上限（`<未決定>`）まで Google Places 利用、超過時は Nominatim へ自動フォールバック |
+| **基本機能（時間軸・カレンダー・繰り返しを含むタスク・メモ・GWS同期・マップと場所登録）** | `TodayHubScreen.kt`, `CalendarScreen.kt`, `TasksScreen.kt`, `TaskRecurrenceSection.kt`, `NotesScreen.kt`, `GwsSyncService.kt`, `MapScreen.kt` | **すべて利用可能**（繰り返しタスクの新規作成・編集・停止・完了時次回生成を含む） | すべて利用可能 |
+| **添付・リンク（1件につき10まで／無制限）** | `LinkPlanViewModel.kt:212` (`linkCountFor`), `:2415` (`attachUnifiedItemsToEntity`), `:2477` (`linkEntities`), `LinkPlanComponents.kt:256-305` | 1件につき **10まで** 新規追加可能。操作起点アイテムの `linkCountFor(sourceType, sourceId)`（一括添付時は `現在件数 + 新規非重複件数 <= 10`）を `EntitlementPolicy` で事前判定。11件目以上の新規追加のみ制限し、既存11件以上の閲覧・遷移・解除はすべて可能（※双方向リンクの相手側 `target` にも10件上限を課すか起点側のみとするかは第2段階実装テストで明文化） | 無制限 |
+| **親子タスク** | `LinkPlanViewModel.kt:1093` (`addSubtask`), `TasksScreen.kt`, `TaskEditorSheet.kt` | 新規子タスク作成のみ制限。既存の子タスク表示・完了切替・編集・親からの解除 (`detachSubtask`)・削除は常に可能 | 利用可能 |
+| **PDF／画像（一覧・表示・ファイル名検索 vs 全文検索）** | `DriveDomainLogic.kt:184-224` (`buildSupportedFilesQuery`), `:291-394` (`mergeAndFilterNotesAndDriveFiles`), `LinkPlanViewModel.kt:1378` (`refreshDriveBrowse`), `NotesScreen.kt:121-142`, `NoteAttachmentPickerSheet.kt` | **一覧表示・プレビュー表示・ファイル名検索は無料**。<br>実装フック: `buildSupportedFilesQuery` に `allowBinaryMediaFullText: Boolean` を追加し、無料時は `PDF`/`IMAGE` に **`name contains` のみ** を適用（`ALL` カテゴリ検索時も `fullText contains` は Document/Markdown/Text のみに限定し、PDF/画像は `name contains` のみ）。`mergeAndFilterNotesAndDriveFiles` でも無料時は `PDF`/`IMAGE` に `driveFullTextHitIds` を適用しない（ローカルの `item.title` ファイル名一致は既存のまま動作） | PDF・画像の **全文検索 (`fullText contains`)** を含む全検索が利用可能 |
+| **テーマ（無料3種 vs 全5種）** | `LinkPlanViewModel.kt:537` (`setAppTheme`), `SettingsSheet.kt:180-204` (`ThemeOptionTile`), `Models.kt:146-162` (`AppThemeId`) | **ペーパー (`PAPER`)・フォレスト (`FOREST`)・スレート (`SLATE`) の 3 種**が利用可能。**ライト／ダーク／システム (`ThemeMode`) はすべて無料**。`TERRACOTTA` / `COBALT` の選択のみ Pro 案内を表示 | 全 5 種（`PAPER` / `FOREST` / `SLATE` / `TERRACOTTA` / `COBALT`）利用可能 |
+| **Google 場所検索** | `PlacesSearchRepository.kt`, `LinkPlanViewModel.kt:2158-2310`, `NominatimApi.kt` | **Nominatim 中心**。Google 検索は共有無料枠に余裕がある場合のみ利用し、上限超過・枠枯渇時は Nominatim へ自動フォールバック | **Pro 優先・月 30 回（後から変更可能）** まで Google 場所検索を利用可能。月上限超過時は Nominatim へ自動フォールバック |
 
-### 5.2 Play Billing（買い切り非消費型）ライフサイクル設計
+### 5.2 Play Billing（買い切り非消費型・980円）ライフサイクル設計
 
 1. **商品種別**: Google Play Billing Library（v7+）の **ワンタイム商品（`BillingClient.ProductType.INAPP` / 非消費型）**。
-   - 商品 ID 案: `linkplan_pro_lifetime`（価格: `<未決定>`、Play Console にて設定）。
+   - 商品 ID 案: `linkplan_pro_lifetime`（価格: **980円**、Play Console にて設定。表示価格はハードコードせず `ProductDetails.oneTimePurchaseOfferDetails.formattedPrice` を常に参照）。
    - 消費（`consumeAsync`）は**絶対に呼ばない**。購入完了後、`Purchase.PurchaseState.PURCHASED` かつ `!purchase.isAcknowledged` の場合は必ず `acknowledgePurchase` を実行する（3日以内に承認しないと Google Play が自動返金するため）。
 2. **購入復元（Restore）**:
    - **自動復元**: アプリ起動時・`onResume` 時・Play Billing 接続完了時に `queryPurchasesAsync(ProductType.INAPP)` を実行し、`PURCHASED` 状態の購入があれば即座に `PRO` へ反映。同一 Google Play アカウントであれば機種変更・再インストール後も自動復元される。
@@ -323,28 +331,35 @@ sealed interface FeatureAccessDecision {
 5. **無料へ戻っても既存データを隠さない・消さない原則**:
    - **絶対原則**: `PlanTier.FREE` になっても Firestore・Google Workspace・ローカルキャッシュの既存データは一切削除・非表示・閲覧ロックしない。
    - 具体的には:
-     - **添付／リンク**: 上限を超えて既に存在する添付・リンクはすべて通常通り表示・タップ遷移・解除（削除）が可能。「新規追加」のみ上限チェックする。
+     - **添付／リンク**: 1件につき 10 を超えて既に存在する添付・リンクはすべて通常通り表示・タップ遷移・解除（削除）が可能。「11件目以降の新規追加」のみブロックする。
      - **親子タスク**: 既存の親子階層はそのまま表示し、子タスクの完了切替・編集・親からの解除・削除は可能。「新規子タスク追加」のみ制限する。
-     - **繰り返しタスク**: 既存の繰り返し設定済みタスクは通常通り表示・完了・編集・**繰り返し停止**が可能。「新規に繰り返しを設定／再開する操作」を制限する（※既存シリーズの完了時次回自動生成を無料復帰後に止めるか維持するかは第2段階着手前に確定する）。
-     - **PDF／画像**: 既に同期・登録されている PDF・画像の閲覧・プレビュー・外部アプリで開く操作は継続可能。「PDF／画像を対象にした検索機能」のみ制限する。
-     - **テーマ**: 無料復帰時に Pro 専用テーマが選択中だった場合、ワークスペースデータには一切触れず、次回起動またはテーマ評価時に既定の無料テーマへ安全にフォールバックし、ライト／ダーク／システム設定は維持する。
+     - **繰り返しタスク**: **無料機能**のため制限なし（無料へ戻っても従来通りそのまま作成・編集・継続・停止が可能）。
+     - **PDF／画像**: 既に同期・登録されている PDF・画像の一覧表示・プレビュー閲覧・外部アプリで開く操作・**ファイル名検索**はすべて継続可能。「PDF／画像の全文検索 (`fullText`)」のみ制限する。
+     - **テーマ**: 無料復帰時に Pro 専用テーマ（`TERRACOTTA` / `COBALT`）が選択中だった場合、ワークスペースデータには一切触れず、次回起動またはテーマ評価時に既定の無料テーマ（`PAPER`）へ安全にフォールバックし、ライト／ダーク／システム設定（`ThemeMode`）は維持する。
 
-### 5.3 Google Places 月上限・API キー保護の構成案と費用構造比較
+### 5.3 Google Places 月上限（初期値 30 回・可変）・API キー保護の構成案と費用構造比較
 
 #### 現状の前提と脆弱性（コード確認済み）
-1. **サーバーレス（クライアント直結）**: 現在バックエンドサーバーは存在せず、Firestore は `firestore.rules` により `/users/{userId}/*` の本人領域のみ（グローバル共有枠カウンタ用の安全な保存先がない）。
-2. **クライアント内カウンタの限界**: 現在の `SharedPrefsPlacesQuotaStore` (`UiPreferencesStore.kt:298-334`) は端末ローカルの `SharedPreferences` に日次カウント（`AUTOCOMPLETE: 320`, `DETAILS: 320`, `SEARCH_TEXT: 160`）を端末時計基準で記録しているのみ。**アプリデータ削除・再インストール・端末時計変更・複数端末利用**で容易にリセットされ、月次上限や全ユーザー共有無料枠の防衛にはならない。
+1. **サーバーレス（クライアント直結）**: 現在バックエンドサーバーは存在せず、Firestore は `firestore.rules` により `/users/{userId}/*` の本人領域のみ（グローバル共有枠カウンタや改ざん不可の月次カウンタを置く安全な保存先がない）。
+2. **クライアント内カウンタの限界**: 現在の `SharedPrefsPlacesQuotaStore` (`UiPreferencesStore.kt:298-334`) は端末ローカルの `SharedPreferences` に日次カウント（`AUTOCOMPLETE: 320`, `DETAILS: 320`, `SEARCH_TEXT: 160`）を端末時計基準で記録しているのみ。**アプリデータ削除・再インストール・端末時計変更・複数端末利用**で容易にリセットされ、Pro 月 30 回上限や全ユーザー共有無料枠の防衛にはならない。
 3. **API キー露出とヘッダ不備**: `PlacesSearchRepository.kt:108-129, 153` は `BuildConfig.PLACES_API_KEY` を APK 内に埋め込み、Retrofit から `https://places.googleapis.com/v1/places:*` へ直接送信している。しかも **`X-Android-Package` / `X-Android-Cert` ヘッダを送っていない**ため、GCP 側で API キーに Android アプリ制限をかけると 403 で失敗し、逆に制限を外すと APK からキーを抽出した第三者に悪用される危険がある。
-4. **買い切り Pro と従量課金 API の構造的不整合**: Pro は**買い切り（収益は初回1回）**だが、Google Places API は**月次従量課金**（無料枠超過後はリクエストごとに課金）。月間利用上限とサーバー側（または GCP 側）の上限強制がなければ、少数ユーザーの過剰利用やキー流出で利益を上回る赤字が発生し得る。
-5. **Nominatim 公開サーバーの利用規約リスク**: `https://nominatim.openstreetmap.org/` は最大 1 req/sec・オートコンプリート禁止・商用モバイルアプリの大量アクセス禁止。無料ユーザーの検索確定時（オートコンプリートなし・デバウンス厳守）に限定しつつ、ユーザー増に備えた代替手段も視野に入れる必要がある。
+4. **「980円買い切り × 月 30 回（可変）」の採算・カウント設計**:
+   - **手取り収益**: 980円買い切り（Google Play 15% 手数料適用時、税前手取り約 833 円 / 税別約 757 円、初回 1 回のみ）。
+   - **変動費の構造**: Google Places API (New) は月次無料枠を超過した分からリクエスト従量課金となる（例: Text Search / Autocomplete+Details で 1,000 回あたり約 \$17〜\$32 規模、最新 SKU 単価は Google Cloud 料金表で要確認）。仮に無料枠超過後に 1 検索 ≈ 3〜5 円とすると、月 30 回フル利用する Pro ユーザー 1 人あたり **月 90〜150 円の継続原価**が発生し、5〜8 か月で 980 円の粗利を消化し切る。
+   - **「1回」の数え方の整理（重要）**: 現状コードのように入力途中デバウンスごとの `autocomplete`・選択時の `getPlace`・確定時の `searchText`・30 日経過座標の `refreshCoordinatesOnly` を別々に叩くと、1 回の場所検索で複数 API コールを消費してしまう。Pro 月 30 回をユーザー体感と原価の両面で守るには、**(a) Google 検索は「検索確定 1 回（または Autocomplete セッション＋Details 選択 1 回）＝ 1 カウント」と明確定義し、検索確定型 (`searchText`) 中心に寄せて入力中キーストローク課金を抑える**、**(b) `proPlacesMonthlyLimit`（初期値 30）をサーバー設定／Remote Config で後から変更可能にし、実利用分布と無料枠消化率に応じて調整できる構造にする**ことが必須である。
+5. **Nominatim 公開サーバーの利用規約リスク**: `https://nominatim.openstreetmap.org/` は最大 1 req/sec・オートコンプリート禁止・商用モバイルアプリの大量アクセス禁止。無料・フォールバック時は検索確定時のみ（オートコンプリートなし・レート制限厳守）に限定しつつ、ユーザー増に備えた代替ジオコーダ（セルフホスト Photon/Nominatim や Android `Geocoder` 併用等）も視野に入れる必要がある。
+
+#### 「月 30 回を後から変えられる形」の設計
+- **サーバー側設定（推奨・案2/案3）**: Firestore のサーバー専用設定ドキュメント（例: `system_config/places_policy`）または Cloud Run 環境変数に `pro_monthly_limit = 30`, `free_shared_monthly_pool = <運用値>` を保持。プロキシ API が毎リクエスト（短時間キャッシュ付き）で参照し、レスポンスヘッダ／JSON に `{ limit, used, remaining, resetAt }` を返却する。アプリ側は表示とフォールバック判定をそのレスポンスに従うだけでよく、**アプリアップデートなしで上限回数の増減・緊急停止が可能**。
+- **クライアント補助（案1/初期段階）**: Firebase Remote Config（またはサーバー応答キャッシュ）で `pro_places_monthly_limit`（既定値 `30`）を取得し、`PlanLimitsConfig` へ注入する。
 
 #### 現実的な構成案の比較
 
-| 構成案 | アーキテクチャ概要 | APIキー保護 | 月次上限・Pro優先の強制力 | 固定費・変動費の形 | 推奨フェーズ |
+| 構成案 | アーキテクチャ概要 | APIキー保護 | 月30回上限・Pro優先・可変性の強制力 | 固定費・変動費の形 | 推奨フェーズ |
 | --- | --- | --- | --- | --- | --- |
-| **案1: クライアント完結＋GCP日次クォータ上限** | サーバーなし。Retrofit に `X-Android-Package`/`X-Android-Cert` を付与（または Places SDK for Android へ切替）。端末内＋本人Firestoreに月次カウンタを置き、GCP API の日次/分次クォータ上限を緊急ブレーキにする。 | △（キーはAPK内に残るが Android パッケージ+署名制限で外部流用を緩和） | △（端末カウンタは回避可能。GCP 日次クォータ到達時は **Pro ユーザー含め全員停止** となり Pro 優先を守れない） | サーバー固定費 **0円**。Google Places は無料枠内なら **0円**（GCP クォータ上限を無料枠内に固定すれば超過課金リスクを抑制可） | クローズドテスト・小規模検証まで |
-| **案2: 軽量サーバーレスプロキシ（Cloud Run / Cloud Functions + Firebase Auth + App Check + Firestore サーバー専用カウンタ）** | Android アプリから `PLACES_API_KEY` を**完全削除**。アプリは Firebase ID Token（＋Play Integrity / App Check）付きでプロキシ API を呼ぶ。サーバーが (a) Play Billing 購入トークン検証結果（`purchases.products.get` をキャッシュ）で Free/Pro を判定、(b) Firestore のサーバー専用コレクション（クライアントからは `firestore.rules` で書き込み不可）で「ユーザー別月間カウンタ」と「Free 共有無料枠カウンタ」をトランザクション加算、(c) 上限内なら Places API (New) を代理呼び出しし最小フィールドのみ返却、上限超過なら `429 QUOTA_EXCEEDED` を返してアプリ側が Nominatim へフォールバック。 | ◎（キーはサーバーの Secret Manager のみ。APK に一切含まれない） | ◎（ユーザー別月上限・Free 共有枠・Pro 優先枠をサーバーで厳密強制可能。改ざん不可） | Firebase Blaze プラン要。Cloud Run / Cloud Functions は月200万リクエスト等の無料枠が大きく、小〜中規模では**サーバー費はほぼ 0〜数百円/月**。Places API もサーバー側で総量上限を厳密制御できるため、買い切り Pro の LTV 内で原価上限を設計可能。 | **本番 Pro 販売時の推奨構成** |
-| **案3: 段階導入（ハイブリッド）【推奨】** | **Step A（クローズドテスト）**: 案1（Android 証明書制限＋Free はオートコンプリート無効・Nominatim 優先＋GCP 日次ハードキャップ＋予算アラート）で早期検証。<br>**Step B（買い切り Pro 本番販売前）**: 案2 の薄いプロキシ（1エンドポイント群のみ）を導入し、`PLACES_API_KEY` をアプリから撤去、Pro 月上限と Free 共有枠をサーバー正本で制御。 | テスト期△ → 本番◎ | テスト期△ → 本番◎ | 初期開発コストを最小化しつつ、課金開始後の原価暴走リスクを確実に遮断 | **最有力** |
+| **案1: クライアント完結＋Remote Config＋GCP日次クォータ上限** | サーバーなし。Retrofit に `X-Android-Package`/`X-Android-Cert` を付与（または Places SDK for Android へ切替）。上限値 `30` は Remote Config で可変化し、端末内＋本人Firestoreに月次カウンタを記録。GCP API の日次/分次クォータ上限を緊急ブレーキにする。 | △（キーはAPK内に残るが Android パッケージ+署名制限で外部流用を緩和） | △（端末カウンタは回避可能。GCP 日次クォータ到達時は **Pro ユーザー含め全員停止** となり Pro 優先を守れない） | サーバー固定費 **0円**。Google Places は無料枠内なら **0円**（GCP クォータ上限を無料枠内に固定すれば超過課金リスクを抑制可） | クローズドテスト・小規模検証まで |
+| **案2: 軽量サーバーレスプロキシ（Cloud Run / Cloud Functions + Firebase Auth + App Check + Firestore サーバー専用カウンタ）** | Android アプリから `PLACES_API_KEY` を**完全削除**。アプリは Firebase ID Token（＋Play Integrity / App Check）付きでプロキシ API を呼ぶ。サーバーが (a) Play Billing 購入トークン検証結果（`purchases.products.get` をキャッシュ）で Free/Pro を判定、(b) サーバー設定から `pro_monthly_limit`（初期値 `30`、いつでも変更可）を読み込み、Firestore サーバー専用コレクション（`firestore.rules` でクライアント書込不可）の「ユーザー別月間カウンタ」と「Free 共有無料枠カウンタ」をトランザクション加算、(c) 上限内なら Places API (New) を代理呼び出しし最小フィールド＋残回数を返却、上限超過なら `429 QUOTA_EXCEEDED` を返してアプリ側が Nominatim へフォールバック。 | ◎（キーはサーバーの Secret Manager のみ。APK に一切含まれない） | ◎（ユーザー別月 30 回上限・Free 共有枠・Pro 優先枠・上限変更をサーバーで厳密強制可能。改ざん不可） | Firebase Blaze プラン要。Cloud Run / Cloud Functions は月200万リクエスト等の無料枠が大きく、小〜中規模では**サーバー費はほぼ 0〜数百円/月**。Places API もサーバー側で総量上限を厳密制御できるため、**980円買い切り**の原価暴走を構造的に防止可能。 | **本番 Pro 販売時の推奨構成** |
+| **案3: 段階導入（ハイブリッド）【推奨】** | **Step A（クローズドテスト）**: 案1（Android 証明書制限＋Free はオートコンプリート無効・Nominatim 優先＋Remote Config による月 30 回可変設定＋GCP 日次ハードキャップ＋予算アラート）で早期検証。<br>**Step B（980円買い切り Pro 本番販売前）**: 案2 の薄いプロキシ（1エンドポイント群のみ）を導入し、`PLACES_API_KEY` をアプリから撤去、Pro 月 30 回上限（可変）と Free 共有枠をサーバー正本で制御。 | テスト期△ → 本番◎ | テスト期△ → 本番◎ | 初期開発コストを最小化しつつ、課金開始後の原価暴走リスクを確実に遮断 | **最有力** |
 
 > **補足（Google Maps SDK の `MAPS_API_KEY` について）**: 地図描画用の `MAPS_API_KEY` は Android SDK 仕様上マニフェストに配置する必要があるため、必ず **Places 用キーとは分離**し、Maps SDK for Android のみ許可＋本番パッケージ名・SHA-1（アップロード鍵＆Play App Signing 鍵）で厳格に制限すること。Maps SDK for Android の基本マップ表示（Dynamic Maps）は無料枠・単価体系を Google Cloud 最新料金表で事前確認する。
 
@@ -409,12 +424,11 @@ flowchart TD
   - 上記コード上の本番阻害要因（Logcat PII、AI Studio 文言、Auto Backup 除外、位置情報 COARSE のみ許可時のハンドリング、データ削除機能）の修正。
 
 ### 障害 5: 商品登録（Play Billing）
-- **現状の障害**: Billing SDK 未導入、Play Console 商品未登録、価格・無料上限・無料テーマ・Places 月上限が未決定。
+- **現状の障害**: Billing SDK 未導入、Play Console 商品未登録（※価格 980 円・無料上限 10/件・無料テーマ 3 種・Places 月 30 回可変の仕様値は確定済み）。
 - **依存関係**: 障害 4（Play Console アプリ作成＋Billing 権限付き内部テスト AAB の初回アップロード）に依存。
 - **対応事項**:
-  - 未決定ビジネス値（価格・無料添付/リンク上限・無料テーマ・Places 月上限）を確定。
   - 第2段階で Play Billing Library 導入・`EntitlementRepository` / `EntitlementPolicy` 実装・内部テストトラックへ AAB アップロード。
-  - Play Console で買い切り非消費型 SKU を作成・有効化、ライセンステスターを登録して購入・復元・保留・返金テストを実施。
+  - Play Console で買い切り非消費型 SKU（980円）を作成・有効化し、ライセンステスターを登録して購入・復元・保留・返金テストを実施。
 
 ### 障害 6: プライバシーポリシー・利用規約・クレジット公開
 - **現状の障害**: 公開 URL 未整備、アプリ内（`AuthScreen.kt` / `SettingsSheet.kt`）にリンク・OSS ライセンス表示なし。`NominatimApi.kt:53` の `https://linkplan.app` も実在/所有確認が必要。
@@ -440,20 +454,20 @@ flowchart TD
 2. **推移的依存関係と全ライセンスの自動抽出**: `./gradlew :app:dependencies` およびライセンスプラグインによる推移的依存の完全一覧は未取得。
 3. **Firestore セキュリティルールテスト (`firestore.test.js`) の実実行**: `@firebase/rules-unit-testing` と Firebase Emulator 未導入のため未実行。
 4. **本番 GCP / Firebase / Play Console の現在の設定実態**: 変更禁止・外部コンソール参照不可のため、既存 Firebase プロジェクト構成、Maps/Places API の最新料金・無料枠閾値、ドメイン所有状況（`linkplan.app` 等）は未確認。
-5. **未決定のプロダクト仕様値**: Pro 価格、無料プランの添付/リンク上限（件数およびカウント単位）、無料テーマ一覧、Pro の Google Places 月上限、無料復帰時の既存繰り返しタスク自動生成の扱い。
 
 ### 7.2 次工程（Phase 2）の推奨順序
 1. **意思決定ゲート（コード変更前）**:
    - 本番 `applicationId` の確定
    - `https://www.googleapis.com/auth/drive`（CASA Tier 2） vs `drive.file` の方針確定
-   - 未決定値（価格・無料上限・無料テーマ・Places 月上限）の確定
    - 公開ドメイン（プライバシーポリシー／OAuth 検証用）の確定
+   - 実装細部の最終確認（双方向リンクの「1件につき10まで」を起点側のみ判定するか両端判定するか、および Google 場所検索「1回」のカウント単位）
 2. **Phase 2-A（基盤・ビルド・コンプライアンス整備）**:
    - オンライン環境／CI（GitHub Actions 等）での `testDebugUnitTest`・`assembleDebug` 再現と `debugConfig` フォールバック最小修正
    - 推移的依存ライセンス抽出・OSS ライセンス画面組み込み
    - 本番阻害バグ修正（`FirestoreErrorHandler.kt` の PII ログ削除、`MapScreen.kt:722` の AI Studio 文言削除、`allowBackup` 除外ルール、未使用 `GwsSyncSheet.kt`・未使用依存整理、位置情報 COARSE 対応）
    - 初回チュートリアル＋設定からの再表示、データ削除導線、プライバシーポリシーリンク追加
 3. **Phase 2-B（A案実装・検証）**:
-   - `EntitlementRepository` / `EntitlementPolicy`（正本1か所）と Play Billing 非消費型 Pro の導入
-   - Places プロキシ（Cloud Run / Cloud Functions + App Check）と月次上限＋Nominatim フォールバックの実装
+   - `EntitlementRepository` / `EntitlementPolicy`（正本1か所）と Play Billing 非消費型 Pro（980円）の導入
+   - PDF/画像の無料ファイル名検索（`name contains`）vs Pro 全文検索（`fullText contains`）分離、添付/リンク1件10上限、親子タスク制御、無料3テーマ／Pro全5テーマ制御の実装
+   - Places プロキシ（Cloud Run / Cloud Functions + App Check）と動的変更可能な月 30 回上限＋Nominatim フォールバックの実装
    - R8 (`isMinifyEnabled = true`) 有効化と内部テスト → クローズドテスト実施
