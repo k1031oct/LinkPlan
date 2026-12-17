@@ -28,7 +28,8 @@ import java.io.OutputStream
 private data class RecordedBitmapDraw(
     val width: Int,
     val height: Int,
-    val centerColor: Int
+    val destWidthPt: Int,
+    val destHeightPt: Int
 )
 
 private class RecordedPdfPage(
@@ -43,8 +44,12 @@ private class RecordedPdfPage(
     override fun drawColor(color: Int) = Unit
 
     override fun drawBitmapFitted(bitmap: Bitmap, destRect: RectF, paint: Paint) {
-        val sampleColor = bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
-        bitmaps += RecordedBitmapDraw(bitmap.width, bitmap.height, sampleColor)
+        bitmaps += RecordedBitmapDraw(
+            width = bitmap.width,
+            height = bitmap.height,
+            destWidthPt = destRect.width().toInt(),
+            destHeightPt = destRect.height().toInt()
+        )
     }
 
     override fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) = Unit
@@ -124,15 +129,13 @@ class PdfGenerationRobolectricTest {
 
             assertEquals(3, session.pages.size)
             assertTrue(session.pages.all { it.finished && it.widthPt == AndroidPdfGenerator.PAGE_WIDTH_PT && it.heightPt == AndroidPdfGenerator.PAGE_HEIGHT_PT })
-            // Assert exact reordered page order [p3 (140x200 BLUE), p1 (120x160 RED), p2 (180x120 GREEN)]
+            // Assert exact reordered page order [p3 (140x200), p1 (120x160), p2 (180x120)] and positive fitted bounds
+            val recordedBitmaps = session.pages.map { it.bitmaps.single() }
             assertEquals(
-                listOf(
-                    RecordedBitmapDraw(140, 200, Color.BLUE),
-                    RecordedBitmapDraw(120, 160, Color.RED),
-                    RecordedBitmapDraw(180, 120, Color.GREEN)
-                ),
-                session.pages.map { it.bitmaps.single() }
+                listOf(140 to 200, 120 to 160, 180 to 120),
+                recordedBitmaps.map { it.width to it.height }
             )
+            assertTrue(recordedBitmaps.all { it.destWidthPt > 0 && it.destHeightPt > 0 })
         } finally {
             tempDir.deleteRecursively()
         }

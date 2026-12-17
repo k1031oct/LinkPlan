@@ -1,37 +1,23 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -47,27 +33,21 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.gws.DriveNoteBodyManager
 import com.example.data.gws.NoteBodyLoadState
 import com.example.model.DocumentHtmlCodec
+import com.example.model.EntityType
 import com.example.model.FormatAction
 import com.example.model.LinkedItemSummary
 import com.example.model.ManagedFolderNode
 import com.example.model.NoteFormat
 import com.example.model.NoteFormattingLogic
 import com.example.model.NoteItem
-import com.example.model.EntityType
+import com.example.model.RichDocState
 import com.example.ui.components.DriveFolderPickerSheet
 import com.example.ui.components.InsertLinkDialog
-import com.example.ui.components.LinkedItemsSection
-import com.example.ui.components.MarkdownPreviewView
 import com.example.ui.components.NoteFormatBadge
-import com.example.ui.components.NoteFormatSelectorBar
-import com.example.ui.components.NoteFormattingToolbar
-import com.example.ui.components.RichDocumentDisplayView
-import com.example.ui.components.RichDocumentEditorBox
 import com.example.ui.components.flatTextFieldColors
 import com.example.ui.theme.LocalLinkPlanColors
 import com.example.viewmodel.WorkspaceSnapshot
@@ -107,7 +87,7 @@ fun NoteEditorSheet(
     var colorKey by remember(initialNote.id) { mutableStateOf(initialNote.colorKey) }
     var tagsInput by remember(initialNote.id) { mutableStateOf(initialNote.tags.joinToString(", ")) }
 
-    var richDocState by remember(initialNote.id) { mutableStateOf(com.example.model.RichDocState()) }
+    var richDocState by remember(initialNote.id) { mutableStateOf(RichDocState()) }
     var docTextFieldValue by remember(initialNote.id) { mutableStateOf(TextFieldValue("")) }
     var rawTextFieldValue by remember(initialNote.id) { mutableStateOf(TextFieldValue("")) }
     var showPreviewMode by remember(initialNote.id) { mutableStateOf(false) }
@@ -243,7 +223,7 @@ fun NoteEditorSheet(
             }
 
             if (!isEditing) {
-                NoteFormatSelectorBar(
+                com.example.ui.components.NoteFormatSelectorBar(
                     selectedFormat = noteFormat,
                     onSelectFormat = { chosen ->
                         if (chosen != noteFormat) {
@@ -271,216 +251,58 @@ fun NoteEditorSheet(
                 modifier = Modifier.fillMaxWidth().testTag("note_title_input")
             )
 
-            when {
-                isLoadingBody -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainer, RectangleShape)
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Driveから最新の本文を読み込み中…", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                lockedFailure != null -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.errorContainer, RectangleShape)
-                            .padding(14.dp)
-                            .testTag("note_body_locked_banner"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = lockedFailure.reason,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        TextButton(
-                            onClick = { onRetryLoadBody(initialNote) },
-                            shape = RectangleShape,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) { Text("再読み込み") }
-                    }
-                }
-                else -> {
-                    if (noteFormat == NoteFormat.DOCUMENT || noteFormat == NoteFormat.MARKDOWN) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (noteFormat == NoteFormat.DOCUMENT) "Googleドキュメント" else "Markdown (.md)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(false to "編集", true to "プレビュー").forEach { (isPrev, label) ->
-                                    Surface(
-                                        onClick = { showPreviewMode = isPrev },
-                                        shape = RectangleShape,
-                                        color = if (showPreviewMode == isPrev) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (showPreviewMode == isPrev) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (!showPreviewMode) {
-                        NoteFormattingToolbar(
-                            activeInlineStyles = if (noteFormat == NoteFormat.DOCUMENT) richDocState.activeInlineStyles else emptySet(),
-                            activeBlockType = if (noteFormat == NoteFormat.DOCUMENT) richDocState.lineBlocks[activeLineIndex] else null,
-                            onAction = { action -> applyFormattingAction(action) }
-                        )
-                    }
-
-                    when (noteFormat) {
-                        NoteFormat.DOCUMENT -> if (showPreviewMode) {
-                            RichDocumentDisplayView(
-                                docState = richDocState,
-                                onToggleChecklistLine = { idx ->
-                                    richDocState = NoteFormattingLogic.toggleDocumentChecklistLine(richDocState, idx)
-                                }
-                            )
-                        } else {
-                            RichDocumentEditorBox(
-                                value = docTextFieldValue,
-                                docState = richDocState,
-                                onValueChange = { nextVal ->
-                                    if (nextVal.text != richDocState.text) {
-                                        richDocState = NoteFormattingLogic.applyDocumentTextEdit(richDocState, nextVal.text)
-                                    }
-                                    docTextFieldValue = nextVal
-                                }
-                            )
-                        }
-                        else -> if (showPreviewMode && noteFormat == NoteFormat.MARKDOWN) {
-                            MarkdownPreviewView(
-                                markdown = rawTextFieldValue.text,
-                                onToggleChecklistLine = { idx ->
-                                    rawTextFieldValue = rawTextFieldValue.copy(
-                                        text = NoteFormattingLogic.toggleMarkdownChecklistLine(rawTextFieldValue.text, idx)
-                                    )
-                                }
-                            )
-                        } else {
-                            TextField(
-                                value = rawTextFieldValue,
-                                onValueChange = { rawTextFieldValue = it },
-                                label = { Text("本文") },
-                                minLines = 6,
-                                maxLines = 14,
-                                shape = RectangleShape,
-                                colors = flatTextFieldColors(),
-                                modifier = Modifier.fillMaxWidth().testTag("note_content_input")
-                            )
-                        }
-                    }
-                }
-            }
-
-            TextField(
-                value = tagsInput,
-                onValueChange = { tagsInput = it },
-                label = { Text("タグ（カンマ区切り、最大10個）") },
-                singleLine = true,
-                shape = RectangleShape,
-                colors = flatTextFieldColors(),
-                modifier = Modifier.fillMaxWidth()
+            NoteEditorBodySection(
+                initialNote = initialNote,
+                noteFormat = noteFormat,
+                richDocState = richDocState,
+                docTextFieldValue = docTextFieldValue,
+                rawTextFieldValue = rawTextFieldValue,
+                activeLineIndex = activeLineIndex,
+                showPreviewMode = showPreviewMode,
+                isLoadingBody = isLoadingBody,
+                lockedFailure = lockedFailure,
+                onTogglePreviewMode = { showPreviewMode = it },
+                onApplyFormatting = { action -> applyFormattingAction(action) },
+                onRichDocChange = { nextDoc, nextVal ->
+                    richDocState = nextDoc
+                    docTextFieldValue = nextVal
+                },
+                onRawTextChange = { rawTextFieldValue = it },
+                onRetryLoadBody = onRetryLoadBody
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("紙の色", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                listOf("IVORY" to colors.noteIvory, "AMBER" to colors.noteAmber, "TEAL" to colors.noteTeal, "INDIGO" to colors.noteIndigo, "CORAL" to colors.noteCoral).forEach { (key, col) ->
-                    Box(
-                        modifier = Modifier.size(30.dp).background(col, RectangleShape).clickable { colorKey = key },
-                        contentAlignment = Alignment.BottomCenter
-                    ) {
-                        if (colorKey == key) {
-                            Box(modifier = Modifier.fillMaxWidth().height(4.dp).background(MaterialTheme.colorScheme.primary))
-                        }
-                    }
+            NoteEditorFooterSection(
+                isEditing = isEditing,
+                initialNote = initialNote,
+                title = title,
+                tagsInput = tagsInput,
+                colorKey = colorKey,
+                destinationFolderPath = destinationFolderPath,
+                rootFolderId = rootFolderId,
+                gwsConnected = gwsConnected,
+                isBodyLoaded = isBodyLoaded,
+                isLoadingBody = isLoadingBody,
+                linkedItems = linkedItems,
+                onTagsChange = { tagsInput = it },
+                onColorKeyChange = { colorKey = it },
+                onOpenFolderPicker = { showFolderPicker = true },
+                onAddLinkClick = onAddLinkClick,
+                onLinkedItemClick = onLinkedItemClick,
+                onUnlinkClick = onUnlinkClick,
+                onDismiss = onDismiss,
+                onSaveClick = {
+                    val parsedTags = tagsInput.split(",", "、").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+                    val bodyText = if (noteFormat == NoteFormat.DOCUMENT) DocumentHtmlCodec.toHtml(richDocState) else rawTextFieldValue.text
+                    val targetMime = if (noteFormat == NoteFormat.DOCUMENT) NoteFormat.GOOGLE_DOC_MIME else NoteFormat.MARKDOWN_MIME
+                    onSave(
+                        initialNote.copy(title = title.trim(), pinned = pinned, colorKey = colorKey, tags = parsedTags, gwsMimeType = targetMime),
+                        bodyText,
+                        destinationFolderId,
+                        noteFormat
+                    )
+                    onDismiss()
                 }
-            }
-
-            if (!isEditing) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainer, RectangleShape)
-                        .clickable(enabled = rootFolderId.isNotBlank()) { showFolderPicker = true }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Filled.Folder, contentDescription = null, tint = colors.noteAccent, modifier = Modifier.size(18.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("保存先フォルダ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(destinationFolderPath, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (rootFolderId.isNotBlank()) {
-                        Text("変更", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-
-            if (!gwsConnected) {
-                Text(
-                    "本文はGoogleドライブへ直接保存されます。保存するにはGoogle連携を行ってください。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            if (initialNote.id.isNotBlank()) {
-                LinkedItemsSection(
-                    linkedItems = linkedItems,
-                    onAddLinkClick = { onAddLinkClick(initialNote) },
-                    onItemClick = { item -> if (!item.isBroken) { onDismiss(); onLinkedItemClick(item) } },
-                    onUnlinkClick = onUnlinkClick
-                )
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    onClick = onDismiss,
-                    shape = RectangleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) { Text("キャンセル", style = MaterialTheme.typography.labelLarge) }
-                }
-                Button(
-                    onClick = {
-                        val parsedTags = tagsInput.split(",", "、").map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
-                        val bodyText = if (noteFormat == NoteFormat.DOCUMENT) DocumentHtmlCodec.toHtml(richDocState) else rawTextFieldValue.text
-                        val targetMime = if (noteFormat == NoteFormat.DOCUMENT) NoteFormat.GOOGLE_DOC_MIME else NoteFormat.MARKDOWN_MIME
-                        onSave(
-                            initialNote.copy(title = title.trim(), pinned = pinned, colorKey = colorKey, tags = parsedTags, gwsMimeType = targetMime),
-                            bodyText,
-                            destinationFolderId,
-                            noteFormat
-                        )
-                        onDismiss()
-                    },
-                    enabled = gwsConnected && title.isNotBlank() && isBodyLoaded && !isLoadingBody,
-                    shape = RectangleShape,
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("save_note_button")
-                ) { Text("Driveへ保存") }
-            }
+            )
         }
     }
 

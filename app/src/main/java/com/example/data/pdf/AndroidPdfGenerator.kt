@@ -150,10 +150,14 @@ object AndroidPdfGenerator {
                 drawQuoteBar: Boolean = false,
                 drawCodeBg: Boolean = false
             ) {
+                val rawFontHeight = paint.descent() - paint.ascent()
+                val effectiveFontHeight = if (rawFontHeight > 0.5f) rawFontHeight else paint.textSize.coerceAtLeast(10f) * 1.18f
+                val lineHeight = effectiveFontHeight * lineSpacingMult
+                val baselineOffset = if (-paint.ascent() > 0.5f) -paint.ascent() else paint.textSize.coerceAtLeast(10f)
+
                 if (text.isEmpty()) {
-                    val emptyH = (paint.descent() - paint.ascent()) * lineSpacingMult
-                    ensureSpaceOrNextPage(emptyH)
-                    cursorY += emptyH
+                    ensureSpaceOrNextPage(lineHeight)
+                    cursorY += lineHeight
                     return
                 }
                 val layout = StaticLayout.Builder
@@ -161,8 +165,6 @@ object AndroidPdfGenerator {
                     .build()
                 val quoteBarPaint = Paint().apply { color = Color.DKGRAY; strokeWidth = 2.5f }
                 val codeBgPaint = Paint().apply { color = Color.rgb(242, 244, 247) }
-                val lineHeight = (paint.descent() - paint.ascent()) * lineSpacingMult
-                val baselineOffset = -paint.ascent()
 
                 for (i in 0 until layout.lineCount) {
                     ensureSpaceOrNextPage(lineHeight)
