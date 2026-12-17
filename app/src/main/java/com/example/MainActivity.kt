@@ -1,6 +1,9 @@
 package com.example
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -8,7 +11,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,12 +24,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
@@ -35,24 +47,30 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,12 +81,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,20 +100,44 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.findActivity
 import com.example.auth.signOutUser
+import com.example.data.FileWorkspaceLocalCacheStore
+import com.example.data.SharedPrefsAppThemePreferencesStore
+import com.example.data.SharedPrefsCalendarPreferencesStore
+import com.example.data.SharedPrefsCalendarViewModeStore
+import com.example.data.SharedPrefsDriveFolderPreferencesStore
+import com.example.data.SharedPrefsPlacesQuotaStore
 import com.example.data.WorkspaceRepository
+import com.example.data.gws.DriveMediaCache
 import com.example.data.gws.GwsAuthManager
 import com.example.data.gws.GwsAuthResult
 import com.example.data.gws.GwsSyncService
+import com.example.data.gws.LocalPickedFile
+import com.example.data.gws.SharedPrefsGwsLinkStore
+import com.example.data.gws.SharedPrefsGwsSyncStateStore
 import com.example.data.map.PlaceGeocodingRepository
+import com.example.data.map.PlacesSearchRepository
+import com.example.model.AppThemeId
+import com.example.model.BottomNavSummaryDisplayModel
+import com.example.model.DriveDomainLogic
+import com.example.model.DriveFolderRef
 import com.example.model.EntityType
 import com.example.model.LinkedItemSummary
 import com.example.model.NoteItem
-import com.example.model.SavedPlace
 import com.example.model.ScheduleEvent
+import com.example.model.TaskDomainLogic
 import com.example.model.TaskItem
-import com.example.ui.components.GwsStatusChip
-import com.example.ui.components.GwsSyncSheet
+import com.example.model.ThemeMode
+import com.example.model.UnifiedNoteListItem
+import com.example.ui.components.AddNoteThreeChoiceSheet
+import com.example.ui.components.DriveFolderPickerSheet
+import com.example.ui.components.DriveUploadReviewSheet
 import com.example.ui.components.LinkPickerSheet
+import com.example.ui.components.MediaPreviewDialog
+import com.example.ui.components.MinimalGwsStatusAction
+import com.example.ui.components.NoteAttachmentPickerSheet
+import com.example.ui.components.PhotoSourceChoiceSheet
+import com.example.ui.components.SettingsSheet
+import java.io.File
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.EventEditorSheet
@@ -101,6 +148,8 @@ import com.example.ui.screens.TaskEditorSheet
 import com.example.ui.screens.TasksScreen
 import com.example.ui.screens.TodayHubScreen
 import com.example.ui.theme.LinkPlanTheme
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.LocalLinkPlanColors
 import com.example.viewmodel.LinkPlanViewModel
 import com.example.viewmodel.WorkspaceSnapshot
 import com.example.viewmodel.WorkspaceUiState
@@ -114,27 +163,33 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val themePrefs = SharedPrefsAppThemePreferencesStore(applicationContext)
+        val initialUid = Firebase.auth.currentUser?.uid.orEmpty()
+        val initialTheme = themePrefs.getTheme(initialUid)
+        val initialThemeMode = themePrefs.getThemeMode(initialUid)
         setContent {
-            LinkPlanTheme {
-                LinkPlanRoot()
-            }
+            LinkPlanAppHost(
+                themePrefs = themePrefs,
+                initialTheme = initialTheme,
+                initialThemeMode = initialThemeMode
+            )
         }
     }
 }
 
 private data class NavDestination(
+    val tabIndex: Int,
     val labelRes: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val testTag: String
 )
 
-private val NAV_DESTINATIONS = listOf(
-    NavDestination(R.string.nav_today, Icons.Filled.Home, Icons.Outlined.Home, "nav_tab_home"),
-    NavDestination(R.string.nav_calendar, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_tab_calendar"),
-    NavDestination(R.string.nav_tasks, Icons.Filled.CheckCircle, Icons.Outlined.CheckCircle, "nav_tab_tasks"),
-    NavDestination(R.string.nav_notes, Icons.Filled.Description, Icons.Outlined.Description, "nav_tab_notes"),
-    NavDestination(R.string.nav_map, Icons.Filled.LocationOn, Icons.Outlined.LocationOn, "nav_tab_map")
+private val WORKSPACE_NAV_DESTINATIONS = listOf(
+    NavDestination(1, R.string.nav_calendar, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_tab_calendar"),
+    NavDestination(2, R.string.nav_tasks, Icons.Filled.CheckCircle, Icons.Outlined.CheckCircle, "nav_tab_tasks"),
+    NavDestination(3, R.string.nav_notes, Icons.Filled.Description, Icons.Outlined.Description, "nav_tab_notes"),
+    NavDestination(4, R.string.nav_map, Icons.Filled.LocationOn, Icons.Outlined.LocationOn, "nav_tab_map")
 )
 
 private data class LinkPickerRequest(
@@ -143,9 +198,21 @@ private data class LinkPickerRequest(
     val initialTab: EntityType? = null
 )
 
+private enum class FolderPickerTarget {
+    UPLOAD_REVIEW,
+    TEXT_NOTE_EDITOR,
+    GWS_SETTINGS
+}
+
 @Composable
-private fun LinkPlanRoot() {
+private fun LinkPlanAppHost(
+    themePrefs: SharedPrefsAppThemePreferencesStore,
+    initialTheme: AppThemeId,
+    initialThemeMode: ThemeMode
+) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var appTheme by remember { mutableStateOf(initialTheme) }
+    var themeMode by remember { mutableStateOf(initialThemeMode) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -155,15 +222,41 @@ private fun LinkPlanRoot() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            LinkPlanAuthenticatedApp(
-                currentUserId = user.uid,
-                userEmail = user.email
-            )
+    LaunchedEffect(currentUser?.uid) {
+        val uid = currentUser?.uid.orEmpty()
+        appTheme = themePrefs.getTheme(uid)
+        themeMode = themePrefs.getThemeMode(uid)
+    }
+
+    LinkPlanTheme(
+        appTheme = appTheme,
+        themeMode = themeMode
+    ) {
+        val isDark = LocalIsDarkTheme.current
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            SideEffect {
+                val activity = view.context.findActivity() ?: return@SideEffect
+                val controller = WindowCompat.getInsetsController(activity.window, view)
+                controller.isAppearanceLightStatusBars = !isDark
+                controller.isAppearanceLightNavigationBars = !isDark
+            }
+        }
+
+        val user = currentUser
+        if (user == null) {
+            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+        } else {
+            key(user.uid) {
+                LinkPlanAuthenticatedApp(
+                    currentUserId = user.uid,
+                    userEmail = user.email,
+                    onThemeStateChanged = { nextTheme, nextMode ->
+                        appTheme = nextTheme
+                        themeMode = nextMode
+                    }
+                )
+            }
         }
     }
 }
@@ -172,7 +265,8 @@ private fun LinkPlanRoot() {
 @Composable
 private fun LinkPlanAuthenticatedApp(
     currentUserId: String,
-    userEmail: String?
+    userEmail: String?,
+    onThemeStateChanged: (AppThemeId, ThemeMode) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -188,32 +282,142 @@ private fun LinkPlanAuthenticatedApp(
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
                 val repo = WorkspaceRepository(db)
-                val gwsService = GwsSyncService(repo)
+                val syncStateStore = SharedPrefsGwsSyncStateStore(app.applicationContext)
+                val gwsService = GwsSyncService(repo, syncStateStore)
                 val geocodingRepo = PlaceGeocodingRepository()
-                LinkPlanViewModel(repo, gwsService, geocodingRepo, currentUserId)
+                val gwsLinkStore = SharedPrefsGwsLinkStore(app.applicationContext)
+                val calendarViewModeStore = SharedPrefsCalendarViewModeStore(app.applicationContext)
+                val driveFolderPrefs = SharedPrefsDriveFolderPreferencesStore(app.applicationContext)
+                val appThemePrefs = SharedPrefsAppThemePreferencesStore(app.applicationContext)
+                val calendarPrefs = SharedPrefsCalendarPreferencesStore(app.applicationContext)
+                val placesQuotaStore = SharedPrefsPlacesQuotaStore(app.applicationContext)
+                val placesSearchRepo = PlacesSearchRepository(geocodingRepo, placesQuotaStore)
+                val workspaceCacheStore = FileWorkspaceLocalCacheStore(app.applicationContext)
+                LinkPlanViewModel(
+                    repository = repo,
+                    gwsSyncService = gwsService,
+                    geocodingRepository = geocodingRepo,
+                    currentUserId = currentUserId,
+                    gwsLinkStore = gwsLinkStore,
+                    calendarViewModeStore = calendarViewModeStore,
+                    driveFolderPreferencesStore = driveFolderPrefs,
+                    appThemePreferencesStore = appThemePrefs,
+                    calendarPreferencesStore = calendarPrefs,
+                    placesSearchRepository = placesSearchRepo,
+                    workspaceCacheStore = workspaceCacheStore
+                )
             }
         }
     )
 
+    // Non-blocking startup GWS auto-sync (at most once per app process when signed in & authorized)
+    LaunchedEffect(currentUserId) {
+        viewModel.triggerStartupAutoSyncIfEligible(
+            appContext = context.applicationContext,
+            isSignedIn = Firebase.auth.currentUser?.uid == currentUserId
+        )
+    }
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val gwsSyncState by viewModel.gwsSyncState.collectAsStateWithLifecycle()
+    val calendarViewMode by viewModel.calendarViewMode.collectAsStateWithLifecycle()
+    val appTheme by viewModel.appTheme.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val calendars by viewModel.calendars.collectAsStateWithLifecycle()
+    val calendarsLoading by viewModel.calendarsLoading.collectAsStateWithLifecycle()
+    val calendarsError by viewModel.calendarsError.collectAsStateWithLifecycle()
+    val visibleCalendarIds by viewModel.visibleCalendarIds.collectAsStateWithLifecycle()
+    val writeCalendarId by viewModel.writeCalendarId.collectAsStateWithLifecycle()
+    val weekStartDay by viewModel.weekStartDay.collectAsStateWithLifecycle()
+    val holidayCountry by viewModel.holidayCountry.collectAsStateWithLifecycle()
+    val holidaysByDate by viewModel.holidaysByDate.collectAsStateWithLifecycle()
+    val holidayStatusMessage by viewModel.holidayStatusMessage.collectAsStateWithLifecycle()
+    val defaultDriveFolder by viewModel.defaultDriveFolder.collectAsStateWithLifecycle()
+    val driveBrowseState by viewModel.driveBrowseState.collectAsStateWithLifecycle()
+    val folderPickerState by viewModel.folderPickerState.collectAsStateWithLifecycle()
+    val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+    val mediaPreviewState by viewModel.mediaPreviewState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
-    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-    val isSearchingPlaces by viewModel.isSearchingPlaces.collectAsStateWithLifecycle()
+    val placeSearchUiState by viewModel.placeSearchUiState.collectAsStateWithLifecycle()
     val pendingDroppedPin by viewModel.pendingDroppedPin.collectAsStateWithLifecycle()
+    val refreshFailuresByPlaceId by viewModel.refreshFailuresByPlaceId.collectAsStateWithLifecycle()
+    val selectedDateMillis by viewModel.selectedCalendarDateMillis.collectAsStateWithLifecycle()
+    val calendarRenderState by viewModel.calendarRenderState.collectAsStateWithLifecycle()
+    val homeHubState by viewModel.homeHubState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(appTheme, themeMode) {
+        onThemeStateChanged(appTheme, themeMode)
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var selectedDateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var showGwsSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showAddNoteChoiceSheet by remember { mutableStateOf(false) }
+    var showPhotoSourceChoiceSheet by remember { mutableStateOf(false) }
+    var folderPickerTarget by remember { mutableStateOf<FolderPickerTarget?>(null) }
+    var pendingTextNoteFolder by remember { mutableStateOf<DriveFolderRef?>(null) }
+    var pendingCameraCapture by remember { mutableStateOf<Pair<File, Uri>?>(null) }
 
     var editingEvent by remember { mutableStateOf<ScheduleEvent?>(null) }
     var editingTask by remember { mutableStateOf<TaskItem?>(null) }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var linkPickerRequest by remember { mutableStateOf<LinkPickerRequest?>(null) }
+    var noteAttachRequest by remember { mutableStateOf<Pair<EntityType, String>?>(null) }
+    var pendingParentCompleteTask by remember { mutableStateOf<TaskItem?>(null) }
     var pendingEventForLocationPick by remember { mutableStateOf<ScheduleEvent?>(null) }
     var focusedMapPlaceId by remember { mutableStateOf<String?>(null) }
+
+    // Zero-permission camera capture via FileProvider + system camera app
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capture = pendingCameraCapture
+        pendingCameraCapture = null
+        if (success && capture != null && capture.first.exists() && capture.first.length() > 0L) {
+            val picked = LocalPickedFile(
+                uri = capture.second,
+                displayName = capture.first.name,
+                mimeType = "image/jpeg",
+                sizeBytes = capture.first.length()
+            )
+            viewModel.preparePickedFilesForUpload(listOf(picked), defaultDriveFolder)
+        } else {
+            capture?.first?.let { runCatching { it.delete() } }
+        }
+    }
+
+    // Zero-permission Android Photo Picker for selecting local images
+    val pickVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val picked = DriveMediaCache.inspectPickedUri(context, uri, fallbackPrefix = "photo")
+            viewModel.preparePickedFilesForUpload(listOf(picked), defaultDriveFolder)
+        }
+    }
+
+    // Zero-permission SAF multi-file picker for PDF, images, Markdown, and text
+    val openDocumentsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val inspected = uris.map { uri ->
+                DriveMediaCache.inspectPickedUri(context, uri, fallbackPrefix = "file")
+            }
+            val supported = inspected.filter {
+                DriveDomainLogic.isSupportedNoteOrMediaFile(it.mimeType, it.displayName, trashed = false)
+            }
+            if (supported.isEmpty()) {
+                viewModel.showMessage("選択したファイルは対応形式（PDF・画像・Markdown・テキスト）ではありません。")
+            } else {
+                if (supported.size < inspected.size) {
+                    viewModel.showMessage("非対応形式を除外し、${supported.size}件を選択しました。")
+                }
+                viewModel.preparePickedFilesForUpload(supported, defaultDriveFolder)
+            }
+        }
+    }
 
     // Back navigation returns to Home tab when on a secondary tab
     BackHandler(enabled = selectedTab != 0) {
@@ -264,30 +468,91 @@ private fun LinkPlanAuthenticatedApp(
 
     val snapshot = (uiState as? WorkspaceUiState.Ready)?.snapshot ?: WorkspaceSnapshot()
 
+    fun requestToggleTask(task: TaskItem) {
+        if (!task.completed && TaskDomainLogic.parentHasIncompleteSubtasks(task.id, snapshot.tasks)) {
+            pendingParentCompleteTask = task
+        } else {
+            viewModel.toggleTaskCompleted(task, completeSubtasksIfParent = false)
+        }
+    }
+
+    fun noteToUnified(note: NoteItem): UnifiedNoteListItem {
+        val meta = note.fileMeta
+        return UnifiedNoteListItem(
+            stableKey = "note_${note.id}",
+            noteItem = note,
+            gwsFileId = note.gwsFileId,
+            title = note.title,
+            format = note.noteFormat,
+            mimeType = note.gwsMimeType ?: note.noteFormat.mimeType,
+            previewText = note.plainPreviewText(120),
+            webViewLink = note.gwsWebViewLink,
+            thumbnailLink = meta?.thumbnailLink,
+            fileSizeBytes = meta?.fileSizeBytes,
+            updatedEpochMillis = meta?.modifiedEpochMillis ?: (note.updatedAt ?: note.createdAt)?.toDate()?.time ?: 0L,
+            pinned = note.pinned,
+            colorKey = note.colorKey,
+            tags = note.tags,
+            syncedWithGws = note.isSyncedWithGws,
+            parentFolderId = meta?.parentFolderId,
+            parentFolderName = meta?.parentFolderName
+        )
+    }
+
+    fun openNoteOrMedia(note: NoteItem) {
+        if (note.isBinaryMedia) {
+            viewModel.openMediaPreview(context, noteToUnified(note))
+        } else {
+            editingNote = note
+        }
+    }
+
     fun openLinkedItem(item: LinkedItemSummary) {
+        if (item.isBroken) {
+            viewModel.showMessage("参照先のメモ・ファイルは削除されたか取得できません。添付解除できます。")
+            return
+        }
         when (item.entityType) {
             EntityType.EVENT -> {
-                snapshot.events.firstOrNull { it.id == item.entityId }?.let { evt ->
-                    selectedDateMillis = evt.startEpochMillis
+                val evt = snapshot.events.firstOrNull { it.id == item.entityId && !it.isWorkingLocation }
+                if (evt != null) {
+                    viewModel.setSelectedCalendarDate(evt.startEpochMillis)
                     selectedTab = 1
                     editingEvent = evt
+                } else {
+                    viewModel.showMessage("参照先の予定が見つかりません。")
                 }
             }
             EntityType.TASK -> {
-                snapshot.tasks.firstOrNull { it.id == item.entityId }?.let { task ->
+                val task = snapshot.tasks.firstOrNull { it.id == item.entityId }
+                if (task != null) {
                     selectedTab = 2
                     editingTask = task
+                } else {
+                    viewModel.showMessage("参照先のタスクが見つかりません。")
                 }
             }
             EntityType.NOTE -> {
-                snapshot.notes.firstOrNull { it.id == item.entityId }?.let { note ->
-                    selectedTab = 3
-                    editingNote = note
+                val note = snapshot.notes.firstOrNull { it.id == item.entityId }
+                if (note != null) {
+                    if (note.isBinaryMedia) {
+                        viewModel.openMediaPreview(context, noteToUnified(note))
+                    } else {
+                        selectedTab = 3
+                        editingNote = note
+                    }
+                } else {
+                    viewModel.showMessage("参照先のメモ・ファイルは削除されたか取得できません。添付解除できます。")
                 }
             }
             EntityType.PLACE -> {
-                focusedMapPlaceId = item.entityId
-                selectedTab = 4
+                val place = snapshot.places.firstOrNull { it.id == item.entityId }
+                if (place != null) {
+                    focusedMapPlaceId = place.id
+                    selectedTab = 4
+                } else {
+                    viewModel.showMessage("参照先の場所が見つかりません。")
+                }
             }
         }
     }
@@ -302,18 +567,46 @@ private fun LinkPlanAuthenticatedApp(
                     modifier = Modifier.fillMaxHeight()
                 ) {
                     Spacer(modifier = Modifier.height(16.dp))
-                    NAV_DESTINATIONS.forEachIndexed { index, dest ->
-                        val selected = selectedTab == index
+                    NavigationRailItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = {
+                            Icon(
+                                imageVector = if (selectedTab == 0) Icons.Filled.Home else Icons.Outlined.Home,
+                                contentDescription = stringResource(R.string.nav_today)
+                            )
+                        },
+                        label = { Text(stringResource(R.string.nav_today)) },
+                        modifier = Modifier.testTag("nav_rail_home")
+                    )
+                    WORKSPACE_NAV_DESTINATIONS.forEach { dest ->
+                        val selected = selectedTab == dest.tabIndex
+                        val summary = when (dest.tabIndex) {
+                            1 -> homeHubState.bottomSummary.calendarSummaryText
+                            2 -> homeHubState.bottomSummary.tasksSummaryText
+                            3 -> homeHubState.bottomSummary.notesSummaryText
+                            else -> homeHubState.bottomSummary.mapSummaryText
+                        }
                         NavigationRailItem(
                             selected = selected,
-                            onClick = { selectedTab = index },
+                            onClick = { selectedTab = dest.tabIndex },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                     contentDescription = stringResource(dest.labelRes)
                                 )
                             },
-                            label = { Text(stringResource(dest.labelRes)) },
+                            label = {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(stringResource(dest.labelRes), maxLines = 1)
+                                    Text(
+                                        text = summary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            },
                             modifier = Modifier.testTag(dest.testTag)
                         )
                     }
@@ -328,7 +621,35 @@ private fun LinkPlanAuthenticatedApp(
                 topBar = {
                     TopAppBar(
                         title = {
-                            Column {
+                            if (selectedTab != 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { selectedTab = 0 }
+                                        .padding(end = 8.dp)
+                                        .testTag("topbar_home_return"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "ホームへ戻る",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.app_name),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "ホーム",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
                                 Text(
                                     text = stringResource(R.string.app_name),
                                     style = MaterialTheme.typography.titleLarge,
@@ -338,11 +659,23 @@ private fun LinkPlanAuthenticatedApp(
                             }
                         },
                         actions = {
-                            GwsStatusChip(
+                            MinimalGwsStatusAction(
                                 syncState = gwsSyncState,
-                                onClick = { showGwsSheet = true },
-                                modifier = Modifier.padding(end = 10.dp)
+                                onClick = { showSettingsSheet = true },
+                                modifier = Modifier.padding(end = 2.dp)
                             )
+                            IconButton(
+                                onClick = { showSettingsSheet = true },
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .testTag("open_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = "設定",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.colorScheme.background
@@ -351,25 +684,11 @@ private fun LinkPlanAuthenticatedApp(
                 },
                 bottomBar = {
                     if (!isExpandedWidth) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ) {
-                            NAV_DESTINATIONS.forEachIndexed { index, dest ->
-                                val selected = selectedTab == index
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { selectedTab = index },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = stringResource(dest.labelRes)
-                                        )
-                                    },
-                                    label = { Text(stringResource(dest.labelRes), maxLines = 1) },
-                                    modifier = Modifier.testTag(dest.testTag)
-                                )
-                            }
-                        }
+                        WorkspaceSummaryBottomBar(
+                            selectedTab = selectedTab,
+                            summary = homeHubState.bottomSummary,
+                            onSelectTab = { selectedTab = it }
+                        )
                     }
                 },
                 floatingActionButton = {
@@ -382,9 +701,10 @@ private fun LinkPlanAuthenticatedApp(
                                         endEpochMillis = selectedDateMillis + 3_600_000L
                                     )
                                     2 -> editingTask = TaskItem()
-                                    3 -> editingNote = NoteItem()
+                                    3 -> showAddNoteChoiceSheet = true
                                 }
                             },
+                            shape = RectangleShape,
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.testTag("main_fab_add")
@@ -445,12 +765,21 @@ private fun LinkPlanAuthenticatedApp(
                                     .fillMaxSize()
                                     .widthIn(max = 720.dp)
                             }
+                            val calendarColorsById = remember(calendars) {
+                                calendars.mapNotNull { cal ->
+                                    cal.backgroundColorHex?.takeIf { it.isNotBlank() }?.let { cal.id to it }
+                                }.toMap()
+                            }
                             when (selectedTab) {
                                 0 -> TodayHubScreen(
-                                    snapshot = state.snapshot,
+                                    homeHubState = homeHubState,
+                                    calendarColorsById = calendarColorsById,
                                     syncState = gwsSyncState,
-                                    onOpenGwsSync = { showGwsSheet = true },
+                                    onOpenGwsSync = { showSettingsSheet = true },
                                     onNavigateTab = { selectedTab = it },
+                                    onSwipeNextDay = { viewModel.shiftHomeAnchorDate(1) },
+                                    onSwipePrevDay = { viewModel.shiftHomeAnchorDate(-1) },
+                                    onResetToToday = { viewModel.resetHomeAnchorDateToToday() },
                                     onQuickAddEvent = {
                                         editingEvent = ScheduleEvent(
                                             startEpochMillis = System.currentTimeMillis(),
@@ -458,18 +787,19 @@ private fun LinkPlanAuthenticatedApp(
                                         )
                                     },
                                     onQuickAddTask = { editingTask = TaskItem() },
-                                    onQuickAddNote = { editingNote = NoteItem() },
+                                    onQuickAddNote = { showAddNoteChoiceSheet = true },
                                     onEventClick = { editingEvent = it },
                                     onTaskClick = { editingTask = it },
-                                    onToggleTask = { viewModel.toggleTaskCompleted(it) },
-                                    onNoteClick = { editingNote = it },
+                                    onToggleTask = ::requestToggleTask,
+                                    onNoteClick = ::openNoteOrMedia,
                                     onLinkedItemClick = ::openLinkedItem,
                                     modifier = contentModifier
                                 )
                                 1 -> CalendarScreen(
-                                    snapshot = state.snapshot,
-                                    selectedDateMillis = selectedDateMillis,
-                                    onSelectDate = { selectedDateMillis = it },
+                                    renderState = calendarRenderState,
+                                    calendarColorsById = calendarColorsById,
+                                    onSelectViewMode = { viewModel.setCalendarViewMode(it) },
+                                    onSelectDate = { viewModel.setSelectedCalendarDate(it) },
                                     onEditEvent = { editingEvent = it },
                                     onCreateEventForDate = { dayMs ->
                                         editingEvent = ScheduleEvent(
@@ -482,36 +812,60 @@ private fun LinkPlanAuthenticatedApp(
                                 )
                                 2 -> TasksScreen(
                                     snapshot = state.snapshot,
-                                    onToggleTask = { viewModel.toggleTaskCompleted(it) },
+                                    onToggleTask = ::requestToggleTask,
                                     onEditTask = { editingTask = it },
-                                    onQuickLinkNoteToTask = { task ->
-                                        linkPickerRequest = LinkPickerRequest(
-                                            sourceType = EntityType.TASK,
-                                            sourceId = task.id,
-                                            initialTab = EntityType.NOTE
+                                    onAddSubtask = { parent, subTitle ->
+                                        viewModel.addSubtask(
+                                            parentTask = parent,
+                                            title = subTitle,
+                                            syncToGws = gwsSyncState.connected || parent.isSyncedWithGws
                                         )
+                                    },
+                                    onQuickAttachNotesToTask = { task ->
+                                        noteAttachRequest = EntityType.TASK to task.id
                                     },
                                     onLinkedItemClick = ::openLinkedItem,
                                     modifier = contentModifier
                                 )
                                 3 -> NotesScreen(
                                     snapshot = state.snapshot,
-                                    onEditNote = { editingNote = it },
+                                    driveBrowseState = driveBrowseState,
+                                    gwsConnected = gwsSyncState.connected,
+                                    gwsAuthHeader = viewModel.currentGwsAuthHeader(),
+                                    onRefreshDriveBrowse = { q, cat -> viewModel.refreshDriveBrowse(q, cat) },
+                                    onLoadMoreDriveFiles = { viewModel.loadMoreDriveFiles() },
+                                    onOpenItem = { item ->
+                                        if (item.format.isBinaryMedia) {
+                                            viewModel.openMediaPreview(context, item)
+                                        } else {
+                                            viewModel.openUnifiedTextNoteForEdit(item) { draft ->
+                                                pendingTextNoteFolder = defaultDriveFolder
+                                                editingNote = draft
+                                            }
+                                        }
+                                    },
                                     onTogglePin = { viewModel.toggleNotePinned(it) },
                                     onLinkedItemClick = ::openLinkedItem,
                                     modifier = contentModifier
                                 )
                                 4 -> MapScreen(
                                     snapshot = state.snapshot,
-                                    searchResults = searchResults,
-                                    isSearching = isSearchingPlaces,
+                                    placeSearchUiState = placeSearchUiState,
+                                    refreshFailuresByPlaceId = refreshFailuresByPlaceId,
                                     pendingDroppedPin = pendingDroppedPin,
                                     pendingEventForLocationPick = pendingEventForLocationPick,
                                     focusedPlaceId = focusedMapPlaceId,
-                                    onSearchPlaces = { viewModel.searchPlaces(it) },
+                                    onQueryChange = { q, lat, lng -> viewModel.onPlaceQueryChanged(q, lat, lng) },
+                                    onSelectSuggestion = { suggestion, onFocused ->
+                                        viewModel.selectAutocompleteSuggestion(suggestion, onFocused)
+                                    },
+                                    onSubmitSearch = { q, lat, lng -> viewModel.submitPlaceSearch(q, lat, lng) },
+                                    onSelectSearchResult = { result -> viewModel.setPendingPinFromSearchResult(result) },
                                     onClearSearch = { viewModel.clearSearchResults() },
                                     onDropPin = { lat, lng -> viewModel.dropPinAt(lat, lng) },
                                     onClearDroppedPin = { viewModel.clearDroppedPin() },
+                                    onRefreshExpiredPlaces = { places -> viewModel.refreshExpiredPlacesIfNeeded(places) },
+                                    onRetryPlaceRefresh = { place -> viewModel.refreshSingleExpiredPlace(place) },
                                     onSavePlace = { place, onSaved -> viewModel.savePlace(place, onSaved) },
                                     onDeletePlace = { viewModel.deletePlace(it) },
                                     onAttachPlaceToEvent = { evt, place ->
@@ -538,6 +892,9 @@ private fun LinkPlanAuthenticatedApp(
                                             initialTab = EntityType.EVENT
                                         )
                                     },
+                                    onAttachNotesToPlace = { place ->
+                                        noteAttachRequest = EntityType.PLACE to place.id
+                                    },
                                     onLinkedItemClick = ::openLinkedItem,
                                     onUnlinkClick = { viewModel.unlinkEntities(it) },
                                     onCancelLocationPickMode = { pendingEventForLocationPick = null },
@@ -554,16 +911,164 @@ private fun LinkPlanAuthenticatedApp(
 
     // --- GLOBAL MODAL SHEETS ---
 
-    if (showGwsSheet) {
-        GwsSyncSheet(
-            userEmail = userEmail,
+    if (showSettingsSheet) {
+        SettingsSheet(
+            currentTheme = appTheme,
+            onSelectTheme = { viewModel.setAppTheme(it) },
+            currentThemeMode = themeMode,
+            onSelectThemeMode = { viewModel.setThemeMode(it) },
+            calendarViewMode = calendarViewMode,
+            onSelectDefaultCalendarViewMode = { viewModel.setCalendarViewMode(it) },
+            weekStartDay = weekStartDay,
+            onSelectWeekStartDay = { viewModel.setWeekStartDay(it) },
+            holidayCountry = holidayCountry,
+            holidayStatusMessage = holidayStatusMessage,
+            onSelectHolidayCountry = { viewModel.setHolidayCountry(it) },
+            calendars = calendars,
+            calendarsLoading = calendarsLoading,
+            calendarsError = calendarsError,
+            visibleCalendarIds = visibleCalendarIds,
+            writeCalendarId = writeCalendarId,
+            onToggleCalendarVisibility = { viewModel.toggleCalendarVisibility(it) },
+            onSelectWriteCalendar = { viewModel.setWriteCalendarId(it) },
+            onRefreshCalendars = { viewModel.refreshUserCalendars(showFeedbackOnUnlinked = true) },
             syncState = gwsSyncState,
             onConnectGws = { launchGwsAuthorization() },
             onSyncNow = { viewModel.syncNowWithGws() },
+            defaultDriveFolder = defaultDriveFolder,
+            onChangeDefaultDriveFolder = {
+                viewModel.openFolderPicker()
+                folderPickerTarget = FolderPickerTarget.GWS_SETTINGS
+            },
+            userEmail = userEmail,
+            appVersionName = BuildConfig.VERSION_NAME,
             onSignOut = {
                 signOutUser(credentialManager, scope)
             },
-            onDismiss = { showGwsSheet = false }
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showAddNoteChoiceSheet) {
+        AddNoteThreeChoiceSheet(
+            onSelectPhoto = { showPhotoSourceChoiceSheet = true },
+            onSelectFile = {
+                runCatching {
+                    openDocumentsLauncher.launch(
+                        arrayOf("application/pdf", "image/*", "text/markdown", "text/x-markdown", "text/plain")
+                    )
+                }.onFailure {
+                    viewModel.showMessage("ファイル選択画面を開けませんでした。")
+                }
+            },
+            onSelectText = {
+                pendingTextNoteFolder = defaultDriveFolder
+                editingNote = NoteItem()
+            },
+            onDismiss = { showAddNoteChoiceSheet = false }
+        )
+    }
+
+    if (showPhotoSourceChoiceSheet) {
+        PhotoSourceChoiceSheet(
+            onTakePhoto = {
+                try {
+                    val fileAndUri = DriveMediaCache.createCameraCaptureFileAndUri(context)
+                    pendingCameraCapture = fileAndUri
+                    takePictureLauncher.launch(fileAndUri.second)
+                } catch (_: ActivityNotFoundException) {
+                    pendingCameraCapture = null
+                    viewModel.showMessage("この端末で利用できるカメラアプリが見つかりませんでした。")
+                } catch (_: Exception) {
+                    pendingCameraCapture = null
+                    viewModel.showMessage("カメラの起動に失敗しました。")
+                }
+            },
+            onPickLocalImage = {
+                runCatching {
+                    pickVisualMediaLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }.onFailure {
+                    viewModel.showMessage("画像選択画面を開けませんでした。")
+                }
+            },
+            onBack = { showAddNoteChoiceSheet = true },
+            onDismiss = { showPhotoSourceChoiceSheet = false }
+        )
+    }
+
+    if (uploadState.hasItems) {
+        DriveUploadReviewSheet(
+            state = uploadState,
+            gwsConnected = gwsSyncState.connected,
+            onChangeFolderClick = {
+                viewModel.openFolderPicker()
+                folderPickerTarget = FolderPickerTarget.UPLOAD_REVIEW
+            },
+            onFileNameChange = { id, newName -> viewModel.updatePendingUploadFileName(id, newName) },
+            onApplyDuplicateRename = { id, suggestion -> viewModel.applyDuplicateRename(id, suggestion) },
+            onConfirmAllowSameName = { id -> viewModel.confirmAllowSameName(id) },
+            onRemoveItem = { id -> viewModel.removePendingUploadItem(id) },
+            onConnectGws = { launchGwsAuthorization() },
+            onUploadOrRetry = { viewModel.executePendingUploads(context) },
+            onDismiss = { viewModel.clearUploadState() }
+        )
+    }
+
+    if (folderPickerTarget != null) {
+        val activeTarget = folderPickerTarget
+        DriveFolderPickerSheet(
+            state = folderPickerState,
+            gwsConnected = gwsSyncState.connected,
+            onConnectGws = { launchGwsAuthorization() },
+            onNavigateInto = { folder -> viewModel.navigateIntoFolder(folder) },
+            onNavigateUp = { viewModel.navigateUpFolder() },
+            onBreadcrumbClick = { idx -> viewModel.navigateToBreadcrumb(idx) },
+            onSearchQueryChange = { q -> viewModel.searchDriveFolders(q) },
+            onCreateFolder = { name -> viewModel.createFolderInCurrent(name) },
+            onSelectFolder = { chosen ->
+                when (activeTarget) {
+                    FolderPickerTarget.UPLOAD_REVIEW -> viewModel.updateUploadDestinationFolder(chosen, rememberAsDefault = true)
+                    FolderPickerTarget.TEXT_NOTE_EDITOR -> {
+                        pendingTextNoteFolder = chosen
+                        viewModel.setDefaultDriveFolder(chosen)
+                    }
+                    FolderPickerTarget.GWS_SETTINGS -> {
+                        viewModel.setDefaultDriveFolder(chosen)
+                        viewModel.showMessage("既定の保存先フォルダを「${chosen.name}」に変更しました")
+                    }
+                    null -> Unit
+                }
+            },
+            onDismiss = { folderPickerTarget = null }
+        )
+    }
+
+    mediaPreviewState?.let { preview ->
+        MediaPreviewDialog(
+            state = preview,
+            onRetryDownload = { viewModel.openMediaPreview(context, preview.item) },
+            onOpenInDrive = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.onFailure {
+                    viewModel.showMessage("Googleドライブを開けませんでした。")
+                }
+            },
+            onOpenInExternalPdfViewer = { file ->
+                runCatching {
+                    val shareUri = DriveMediaCache.getShareableUriForCacheFile(context, file)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(shareUri, "application/pdf")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(intent)
+                }.onFailure {
+                    viewModel.showMessage("この端末にPDFを表示できる外部アプリが見つかりませんでした。")
+                }
+            },
+            onDismiss = { viewModel.dismissMediaPreview() }
         )
     }
 
@@ -580,6 +1085,9 @@ private fun LinkPlanAuthenticatedApp(
                     sourceId = targetEvent.id,
                     initialTab = EntityType.NOTE
                 )
+            },
+            onAttachNotesClick = { targetEvent ->
+                noteAttachRequest = EntityType.EVENT to targetEvent.id
             },
             onLinkedItemClick = ::openLinkedItem,
             onUnlinkClick = { viewModel.unlinkEntities(it) },
@@ -608,13 +1116,29 @@ private fun LinkPlanAuthenticatedApp(
             snapshot = snapshot,
             gwsConnected = gwsSyncState.connected,
             onSave = { updated, sync -> viewModel.saveTask(updated, sync) },
-            onDelete = if (task.id.isNotBlank()) { toDelete -> viewModel.deleteTask(toDelete) } else null,
+            onDelete = if (task.id.isNotBlank()) { toDelete, stopSeries ->
+                viewModel.deleteTask(toDelete, stopSeriesAndDelete = stopSeries)
+            } else null,
+            onToggleTask = ::requestToggleTask,
+            onAddSubtask = { parent, subTitle ->
+                viewModel.addSubtask(
+                    parentTask = parent,
+                    title = subTitle,
+                    syncToGws = gwsSyncState.connected || parent.isSyncedWithGws
+                )
+            },
+            onDetachSubtask = { sub -> viewModel.detachSubtask(sub) },
+            onOpenSubtask = { sub -> editingTask = sub },
+            onStopRecurrence = { target -> viewModel.stopTaskRecurrence(target) },
             onAddLinkClick = { targetTask, initialTab ->
                 linkPickerRequest = LinkPickerRequest(
                     sourceType = EntityType.TASK,
                     sourceId = targetTask.id,
                     initialTab = initialTab
                 )
+            },
+            onAttachNotesClick = { targetTask ->
+                noteAttachRequest = EntityType.TASK to targetTask.id
             },
             onLinkedItemClick = ::openLinkedItem,
             onUnlinkClick = { viewModel.unlinkEntities(it) },
@@ -627,7 +1151,14 @@ private fun LinkPlanAuthenticatedApp(
             initialNote = note,
             snapshot = snapshot,
             gwsConnected = gwsSyncState.connected,
-            onSave = { updated, sync -> viewModel.saveNote(updated, sync) },
+            destinationFolder = pendingTextNoteFolder ?: defaultDriveFolder,
+            onChangeDestinationFolder = {
+                viewModel.openFolderPicker()
+                folderPickerTarget = FolderPickerTarget.TEXT_NOTE_EDITOR
+            },
+            onSave = { updated, sync, destFolderId ->
+                viewModel.saveNote(updated, sync, destinationFolderId = destFolderId)
+            },
             onDelete = if (note.id.isNotBlank()) { toDelete -> viewModel.deleteNote(toDelete) } else null,
             onAddLinkClick = { targetNote ->
                 linkPickerRequest = LinkPickerRequest(
@@ -638,7 +1169,10 @@ private fun LinkPlanAuthenticatedApp(
             },
             onLinkedItemClick = ::openLinkedItem,
             onUnlinkClick = { viewModel.unlinkEntities(it) },
-            onDismiss = { editingNote = null }
+            onDismiss = {
+                editingNote = null
+                pendingTextNoteFolder = null
+            }
         )
     }
 
@@ -653,5 +1187,129 @@ private fun LinkPlanAuthenticatedApp(
             },
             onDismiss = { linkPickerRequest = null }
         )
+    }
+
+    noteAttachRequest?.let { (sourceType, sourceId) ->
+        NoteAttachmentPickerSheet(
+            sourceType = sourceType,
+            sourceId = sourceId,
+            snapshot = snapshot,
+            driveBrowseState = driveBrowseState,
+            gwsConnected = gwsSyncState.connected,
+            gwsAuthHeader = viewModel.currentGwsAuthHeader(),
+            onRefreshDriveSearch = { q, cat -> viewModel.refreshDriveBrowse(q, cat) },
+            onAttachItems = { items ->
+                viewModel.attachUnifiedItemsToEntity(sourceType, sourceId, items)
+            },
+            onDismiss = { noteAttachRequest = null }
+        )
+    }
+
+    pendingParentCompleteTask?.let { parentTask ->
+        val incompleteCount = remember(snapshot.tasks, parentTask.id) {
+            TaskDomainLogic.subtasksOf(parentTask.id, snapshot.tasks).count { !it.completed }
+        }
+        AlertDialog(
+            onDismissRequest = { pendingParentCompleteTask = null },
+            title = { Text("未完了の子タスクがあります") },
+            text = {
+                Text("「${parentTask.title}」には未完了の子タスクが${incompleteCount}件あります。親タスクと一緒に子タスクもすべて完了にしますか？")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.toggleTaskCompleted(parentTask, completeSubtasksIfParent = true)
+                        pendingParentCompleteTask = null
+                    },
+                    modifier = Modifier.testTag("confirm_complete_parent_and_children_btn")
+                ) {
+                    Text("子タスクも完了にする")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingParentCompleteTask = null },
+                    modifier = Modifier.testTag("cancel_complete_parent_btn")
+                ) {
+                    Text("キャンセル")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceSummaryBottomBar(
+    selectedTab: Int,
+    summary: BottomNavSummaryDisplayModel,
+    onSelectTab: (Int) -> Unit
+) {
+    val colors = LocalLinkPlanColors.current
+    Surface(
+        shape = RectangleShape,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("workspace_summary_bottom_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
+        ) {
+            WORKSPACE_NAV_DESTINATIONS.forEach { dest ->
+                val selected = selectedTab == dest.tabIndex
+                val (accent, container, summaryText) = when (dest.tabIndex) {
+                    1 -> Triple(colors.calendarAccent, colors.calendarContainer, summary.calendarSummaryText)
+                    2 -> Triple(colors.taskAccent, colors.taskContainer, summary.tasksSummaryText)
+                    3 -> Triple(colors.noteAccent, colors.noteContainer, summary.notesSummaryText)
+                    else -> Triple(colors.mapAccent, colors.mapContainer, summary.mapSummaryText)
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 56.dp)
+                        .background(
+                            if (selected) container else Color.Transparent,
+                            RectangleShape
+                        )
+                        .clickable { onSelectTab(dest.tabIndex) }
+                        .testTag(dest.testTag),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(if (selected) accent else Color.Transparent)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(dest.labelRes),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = summaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }

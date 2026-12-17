@@ -18,7 +18,9 @@ data class NominatimPlaceDto(
     @Json(name = "display_name") val displayName: String? = null,
     @Json(name = "name") val name: String? = null,
     @Json(name = "lat") val lat: String? = null,
-    @Json(name = "lon") val lon: String? = null
+    @Json(name = "lon") val lon: String? = null,
+    @Json(name = "class") val osmClass: String? = null,
+    @Json(name = "type") val osmType: String? = null
 )
 
 interface NominatimApiService {
@@ -26,8 +28,10 @@ interface NominatimApiService {
     suspend fun searchPlaces(
         @Query("q") query: String,
         @Query("format") format: String = "json",
-        @Query("limit") limit: Int = 6,
-        @Query("accept-language") language: String = "ja,en"
+        @Query("limit") limit: Int = 8,
+        @Query("accept-language") language: String = "ja,en",
+        @Query("viewbox") viewBox: String? = null,
+        @Query("bounded") bounded: Int? = null
     ): List<NominatimPlaceDto>
 
     @GET("reverse")
@@ -46,7 +50,7 @@ class PlaceGeocodingRepository {
             .readTimeout(12, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
-                    .header("User-Agent", "LinkPlanAndroid/1.0 (https://linkplan.app)")
+                    .header("User-Agent", "LinkPlanAndroid/2.0 (https://linkplan.app)")
                     .build()
                 chain.proceed(req)
             }
@@ -64,11 +68,24 @@ class PlaceGeocodingRepository {
             .create(NominatimApiService::class.java)
     }
 
-    suspend fun search(query: String): Result<List<PlaceSearchResult>> {
+    suspend fun search(
+        query: String,
+        biasLat: Double? = null,
+        biasLng: Double? = null
+    ): Result<List<PlaceSearchResult>> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return Result.success(emptyList())
         return try {
-            val dtos = service.searchPlaces(trimmed)
+            val viewBox = if (biasLat != null && biasLng != null) {
+                val deltaLat = 0.45
+                val deltaLng = 0.55
+                "${biasLng - deltaLng},${biasLat + deltaLat},${biasLng + deltaLng},${biasLat - deltaLat}"
+            } else null
+            val dtos = service.searchPlaces(
+                query = trimmed,
+                viewBox = viewBox,
+                bounded = null
+            )
             val mapped = dtos.mapNotNull { dto ->
                 val lat = dto.lat?.toDoubleOrNull() ?: return@mapNotNull null
                 val lon = dto.lon?.toDoubleOrNull() ?: return@mapNotNull null
@@ -79,7 +96,9 @@ class PlaceGeocodingRepository {
                     displayName = full.ifEmpty { short },
                     shortName = short,
                     latitude = lat,
-                    longitude = lon
+                    longitude = lon,
+                    source = com.example.model.PlaceSearchSource.NOMINATIM,
+                    typeLabel = classifyOsmType(dto.osmClass, dto.osmType)
                 )
             }
             Result.success(mapped)
@@ -102,13 +121,26 @@ class PlaceGeocodingRepository {
                     displayName = full.ifEmpty { short },
                     shortName = short,
                     latitude = latitude,
-                    longitude = longitude
+                    longitude = longitude,
+                    source = com.example.model.PlaceSearchSource.PIN_DROP,
+                    typeLabel = classifyOsmType(dto.osmClass, dto.osmType)
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun classifyOsmType(osmClass: String?, osmType: String?): String? {
+        val c = osmClass?.lowercase().orEmpty()
+        val t = osmType?.lowercase().orEmpty()
+        return when {
+            c == "railway" || t == "station" -> "駅"
+            c == "place" || c == "boundary" || t == "house" -> "住所"
+            c.isNotEmpty() -> "施設"
+            else -> null
         }
     }
 }

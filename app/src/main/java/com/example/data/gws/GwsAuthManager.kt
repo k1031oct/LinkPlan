@@ -2,6 +2,7 @@ package com.example.data.gws
 
 import android.app.Activity
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -47,6 +48,37 @@ object GwsAuthManager {
         } catch (e: Exception) {
             GwsAuthResult.Failure(
                 e.localizedMessage ?: "Google Workspaceの認証に失敗しました。"
+            )
+        }
+    }
+
+    /**
+     * Checks existing Play Services Workspace authorization silently without ever launching
+     * an interactive consent/resolution UI.
+     */
+    suspend fun checkWorkspaceAuthorizationSilently(context: Context): GwsStartupAuthCheck {
+        return try {
+            val request = AuthorizationRequest.builder()
+                .setRequestedScopes(WORKSPACE_SCOPES)
+                .build()
+            val result = Identity.getAuthorizationClient(context.applicationContext)
+                .authorize(request)
+                .await()
+
+            val token = result.accessToken
+            when {
+                result.hasResolution() && result.pendingIntent != null ->
+                    GwsStartupAuthCheck.NeedsResolution
+                !token.isNullOrBlank() ->
+                    GwsStartupAuthCheck.Authorized(token)
+                else ->
+                    GwsStartupAuthCheck.NeedsResolution
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GwsStartupAuthCheck.Failure(
+                e.localizedMessage ?: "Google Workspaceの認証状態確認に失敗しました。"
             )
         }
     }

@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,30 +18,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.SubdirectoryArrowRight
 import androidx.compose.material.icons.outlined.Circle
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,20 +41,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.EntityType
 import com.example.model.LinkedItemSummary
-import com.example.model.SavedPlace
+import com.example.model.TaskDomainLogic
 import com.example.model.TaskItem
 import com.example.model.TaskPriority
+import com.example.model.TaskTreeEntry
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.LinkedItemsChipStrip
-import com.example.ui.components.LinkedItemsSection
 import com.example.ui.components.SyncSourcePill
+import com.example.ui.components.flatTextFieldColors
 import com.example.ui.theme.LocalLinkPlanColors
 import com.example.viewmodel.WorkspaceSnapshot
 import java.text.SimpleDateFormat
@@ -70,7 +67,7 @@ private enum class TaskFilter(val label: String) {
     ALL("すべて"),
     ACTIVE("未完了"),
     COMPLETED("完了済"),
-    HIGH("優先度: 高")
+    HIGH("優先度:高")
 }
 
 @Composable
@@ -78,12 +75,15 @@ fun TasksScreen(
     snapshot: WorkspaceSnapshot,
     onToggleTask: (TaskItem) -> Unit,
     onEditTask: (TaskItem) -> Unit,
-    onQuickLinkNoteToTask: (TaskItem) -> Unit,
+    onAddSubtask: (TaskItem, String) -> Unit,
+    onQuickAttachNotesToTask: (TaskItem) -> Unit,
     onLinkedItemClick: (LinkedItemSummary) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalLinkPlanColors.current
     var filter by remember { mutableStateOf(TaskFilter.ACTIVE) }
+    var quickAddParentId by remember { mutableStateOf<String?>(null) }
+    var quickSubtaskTitle by remember { mutableStateOf("") }
     val dateFmt = remember { SimpleDateFormat("M/d (E)", Locale.JAPAN) }
 
     val filteredTasks = remember(snapshot.tasks, filter) {
@@ -95,448 +95,417 @@ fun TasksScreen(
         }
     }
 
+    val taskTree = remember(filteredTasks, snapshot.tasks) {
+        TaskDomainLogic.buildTaskTree(filteredTasks, snapshot.tasks)
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Equal-width adjacent sharp filter tabs (zero borders)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 TaskFilter.entries.forEach { tab ->
-                    FilterChip(
-                        selected = filter == tab,
+                    val selected = filter == tab
+                    Surface(
                         onClick = { filter = tab },
-                        label = { Text(tab.label) },
-                        modifier = Modifier.testTag("task_filter_${tab.name}")
-                    )
+                        shape = RectangleShape,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .testTag("task_filter_${tab.name}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        if (filteredTasks.isEmpty()) {
+        if (taskTree.isEmpty()) {
             item {
                 EmptyStateCard(
                     icon = Icons.Filled.CheckCircle,
                     accentColor = colors.taskAccent,
                     title = "該当するタスクがありません",
-                    subtitle = "右下の＋ボタンで新しいタスクを作成するか、Googleタスクと同期して既存タスクを読み込めます。"
+                    subtitle = "右下の＋ボタンで作成するか、設定からGoogleタスクと同期できます。"
                 )
             }
         } else {
-            items(filteredTasks, key = { it.id }) { task ->
-                val linked = remember(snapshot, task.id) {
-                    snapshot.linkedItemsFor(EntityType.TASK, task.id)
-                }
-                val priorityColor = when (task.priorityEnum) {
-                    TaskPriority.HIGH -> colors.mapAccent
-                    TaskPriority.MEDIUM -> colors.noteAccent
-                    TaskPriority.LOW -> colors.taskAccent
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { onEditTask(task) }
-                        .testTag("task_card_${task.id}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        IconButton(
-                            onClick = { onToggleTask(task) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("task_toggle_${task.id}")
-                        ) {
-                            Icon(
-                                imageVector = if (task.completed) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                                contentDescription = if (task.completed) "未完了に戻す" else "完了にする",
-                                tint = if (task.completed) colors.taskAccent else MaterialTheme.colorScheme.outline
-                            )
+            items(taskTree, key = { it.parent.id }) { entry ->
+                TaskTreeCard(
+                    entry = entry,
+                    snapshot = snapshot,
+                    dateFmt = dateFmt,
+                    isQuickAddingSubtask = quickAddParentId == entry.parent.id,
+                    quickSubtaskTitle = if (quickAddParentId == entry.parent.id) quickSubtaskTitle else "",
+                    onQuickSubtaskTitleChange = { quickSubtaskTitle = it },
+                    onToggleQuickAddSubtask = {
+                        if (quickAddParentId == entry.parent.id) {
+                            quickAddParentId = null
+                            quickSubtaskTitle = ""
+                        } else {
+                            quickAddParentId = entry.parent.id
+                            quickSubtaskTitle = ""
                         }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(top = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = task.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = if (task.completed) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = priorityColor.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = task.priorityEnum.displayLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = priorityColor,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            if (!task.notes.isNullOrBlank()) {
-                                Text(
-                                    text = task.notes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SyncSourcePill(
-                                    syncedWithGws = task.isSyncedWithGws,
-                                    label = task.gwsTaskListTitle?.takeIf { task.isSyncedWithGws }
-                                        ?: if (task.isSyncedWithGws) "Googleタスク" else "ローカル"
-                                )
-                                task.dueEpochMillis?.let { due ->
-                                    Text(
-                                        text = "期限 ${dateFmt.format(Date(due))}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.taskAccent
-                                    )
-                                }
-                                if (!task.locationName.isNullOrBlank()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.LocationOn,
-                                            contentDescription = "場所",
-                                            tint = colors.mapAccent,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Text(
-                                            text = task.locationName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = colors.mapAccent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-
-                            LinkedItemsChipStrip(
-                                linkedItems = linked,
-                                onItemClick = onLinkedItemClick
-                            )
-
-                            AssistChip(
-                                onClick = { onQuickLinkNoteToTask(task) },
-                                label = { Text("メモを紐づける") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.Description,
-                                        contentDescription = "メモを紐づける",
-                                        tint = colors.noteAccent,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                modifier = Modifier.testTag("task_link_note_${task.id}")
-                            )
+                    },
+                    onConfirmQuickAddSubtask = {
+                        val trimmed = quickSubtaskTitle.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onAddSubtask(entry.parent, trimmed)
+                            quickSubtaskTitle = ""
+                            quickAddParentId = null
                         }
-                    }
-                }
+                    },
+                    onToggleTask = onToggleTask,
+                    onEditTask = onEditTask,
+                    onQuickAttachNotesToTask = onQuickAttachNotesToTask,
+                    onLinkedItemClick = onLinkedItemClick
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TaskEditorSheet(
-    initialTask: TaskItem,
+private fun TaskTreeCard(
+    entry: TaskTreeEntry,
     snapshot: WorkspaceSnapshot,
-    gwsConnected: Boolean,
-    onSave: (TaskItem, Boolean) -> Unit,
-    onDelete: ((TaskItem) -> Unit)?,
-    onAddLinkClick: (TaskItem, EntityType?) -> Unit,
-    onLinkedItemClick: (LinkedItemSummary) -> Unit,
-    onUnlinkClick: (String) -> Unit,
-    onDismiss: () -> Unit
+    dateFmt: SimpleDateFormat,
+    isQuickAddingSubtask: Boolean,
+    quickSubtaskTitle: String,
+    onQuickSubtaskTitleChange: (String) -> Unit,
+    onToggleQuickAddSubtask: () -> Unit,
+    onConfirmQuickAddSubtask: () -> Unit,
+    onToggleTask: (TaskItem) -> Unit,
+    onEditTask: (TaskItem) -> Unit,
+    onQuickAttachNotesToTask: (TaskItem) -> Unit,
+    onLinkedItemClick: (LinkedItemSummary) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = LocalLinkPlanColors.current
-    val isEditing = initialTask.id.isNotBlank()
-
-    var title by remember(initialTask) { mutableStateOf(initialTask.title) }
-    var notes by remember(initialTask) { mutableStateOf(initialTask.notes.orEmpty()) }
-    var priority by remember(initialTask) { mutableStateOf(initialTask.priorityEnum) }
-    var dueMillis by remember(initialTask) { mutableStateOf(initialTask.dueEpochMillis) }
-    var locationName by remember(initialTask) { mutableStateOf(initialTask.locationName.orEmpty()) }
-    var latitude by remember(initialTask) { mutableStateOf(initialTask.latitude) }
-    var longitude by remember(initialTask) { mutableStateOf(initialTask.longitude) }
-    var placeId by remember(initialTask) { mutableStateOf(initialTask.placeId) }
-    var syncToGws by remember(initialTask, gwsConnected) {
-        mutableStateOf(gwsConnected || initialTask.isSyncedWithGws)
+    val task = entry.parent
+    val linked = remember(snapshot, task.id) {
+        snapshot.linkedItemsFor(EntityType.TASK, task.id)
+    }
+    val priorityColor = when (task.priorityEnum) {
+        TaskPriority.HIGH -> colors.mapAccent
+        TaskPriority.MEDIUM -> colors.noteAccent
+        TaskPriority.LOW -> colors.taskAccent
     }
 
-    val dateFmt = remember { SimpleDateFormat("yyyy/M/d (E)", Locale.JAPAN) }
-    val linkedItems = remember(snapshot, initialTask.id) {
-        if (isEditing) snapshot.linkedItemsFor(EntityType.TASK, initialTask.id) else emptyList()
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RectangleShape)
+            .clickable { onEditTask(task) }
+            .testTag("task_card_${task.id}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier.padding(start = 4.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.Top
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = { onToggleTask(task) },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("task_toggle_${task.id}")
             ) {
-                Text(
-                    text = if (isEditing) "タスクを編集" else "新しいタスク",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                Icon(
+                    imageVector = if (task.completed) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                    contentDescription = if (task.completed) "未完了に戻す" else "完了にする",
+                    tint = if (task.completed) colors.taskAccent else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (isEditing && onDelete != null) {
-                    IconButton(
-                        onClick = {
-                            onDelete(initialTask)
-                            onDismiss()
-                        },
-                        modifier = Modifier.testTag("delete_task_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = "タスクを削除",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
             }
 
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("タスク名") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("task_title_input")
-            )
-
-            OutlinedTextField(
-                value = notes,
-                onValueChange = { notes = it },
-                label = { Text("詳細メモ（Googleタスクにも保存）") },
-                minLines = 3,
-                maxLines = 5,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("task_notes_input")
-            )
-
-            // Priority Selector
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .weight(1f)
+                    .padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("優先度:", style = MaterialTheme.typography.labelLarge)
-                TaskPriority.entries.forEach { p ->
-                    FilterChip(
-                        selected = priority == p,
-                        onClick = { priority = p },
-                        label = { Text(p.displayLabel) }
-                    )
-                }
-            }
-
-            // Due Date Quick Picker
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "期限: ${dueMillis?.let { dateFmt.format(Date(it)) } ?: "未設定"}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val now = System.currentTimeMillis()
-                    FilterChip(selected = false, onClick = { dueMillis = now }, label = { Text("今日") })
-                    FilterChip(selected = false, onClick = { dueMillis = now + 86_400_000L }, label = { Text("明日") })
-                    FilterChip(selected = false, onClick = { dueMillis = now + 3 * 86_400_000L }, label = { Text("3日後") })
-                    FilterChip(selected = dueMillis == null, onClick = { dueMillis = null }, label = { Text("解除") })
-                }
-            }
-
-            // Saved Places quick attach
-            if (snapshot.places.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "場所を紐づけ:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = task.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (task.completed) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        textDecoration = if (task.completed) TextDecoration.LineThrough else TextDecoration.None,
+                        modifier = Modifier.weight(1f)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(priorityColor.copy(alpha = 0.16f), RectangleShape)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
-                        snapshot.places.take(3).forEach { saved: SavedPlace ->
-                            FilterChip(
-                                selected = placeId == saved.id,
-                                onClick = {
-                                    if (placeId == saved.id) {
-                                        placeId = null
-                                        locationName = ""
-                                        latitude = null
-                                        longitude = null
-                                    } else {
-                                        placeId = saved.id
-                                        locationName = saved.name
-                                        latitude = saved.latitude
-                                        longitude = saved.longitude
-                                    }
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Filled.LocationOn,
-                                        contentDescription = null,
-                                        tint = colors.mapAccent,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                },
-                                label = { Text(saved.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // GWS Tasks Sync toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Googleタスクに保存・同期", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = if (gwsConnected) "保存時にGoogleタスクへ即時反映されます" else "GWS未連携時はクラウドのみに保存されます",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(checked = syncToGws, onCheckedChange = { syncToGws = it })
-            }
-
-            if (isEditing) {
-                LinkedItemsSection(
-                    linkedItems = linkedItems,
-                    onAddLinkClick = { onAddLinkClick(initialTask, EntityType.NOTE) },
-                    onItemClick = { item ->
-                        onDismiss()
-                        onLinkedItemClick(item)
-                    },
-                    onUnlinkClick = onUnlinkClick
-                )
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.noteContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AddLink,
-                            contentDescription = null,
-                            tint = colors.noteAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
                         Text(
-                            text = "タスクを保存後、任意のメモ・予定・マップ上の場所とリンクできます。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.noteAccent
+                            text = task.priorityEnum.displayLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = priorityColor
                         )
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) {
-                    Text("キャンセル")
+                if (!task.notes.isNullOrBlank()) {
+                    Text(
+                        text = task.notes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Button(
-                    onClick = {
-                        if (title.isNotBlank()) {
-                            onSave(
-                                initialTask.copy(
-                                    title = title.trim(),
-                                    notes = notes.trim().takeIf { it.isNotEmpty() },
-                                    priority = priority.wireValue,
-                                    dueEpochMillis = dueMillis,
-                                    locationName = locationName.trim().takeIf { it.isNotEmpty() },
-                                    latitude = latitude,
-                                    longitude = longitude,
-                                    placeId = placeId
-                                ),
-                                syncToGws
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SyncSourcePill(
+                        syncedWithGws = task.isSyncedWithGws,
+                        label = task.gwsTaskListTitle?.takeIf { task.isSyncedWithGws }
+                            ?: if (task.isSyncedWithGws) "Googleタスク" else "ローカル"
+                    )
+                    if (entry.totalSubtasks > 0) {
+                        Box(
+                            modifier = Modifier
+                                .background(colors.taskContainer, RectangleShape)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("task_subtask_progress_${task.id}")
+                        ) {
+                            Text(
+                                text = "子タスク ${entry.completedSubtasks}/${entry.totalSubtasks}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.taskAccent
                             )
-                            onDismiss()
                         }
-                    },
-                    enabled = title.isNotBlank(),
+                    }
+                    if (task.isRecurringActive) {
+                        Row(
+                            modifier = Modifier
+                                .background(MaterialTheme.colorScheme.secondaryContainer, RectangleShape)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("task_recurrence_badge_${task.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Repeat,
+                                contentDescription = "繰り返しタスク",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = task.recurrenceRule?.summaryLabel().orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                    task.dueEpochMillis?.let { due ->
+                        Text(
+                            text = "期限 ${dateFmt.format(Date(due))}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.taskAccent
+                        )
+                    }
+                    if (!task.locationName.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LocationOn,
+                                contentDescription = "場所",
+                                tint = colors.mapAccent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = task.locationName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.mapAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                LinkedItemsChipStrip(
+                    linkedItems = linked,
+                    onItemClick = onLinkedItemClick
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        onClick = { onQuickAttachNotesToTask(task) },
+                        shape = RectangleShape,
+                        color = colors.noteContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.testTag("task_link_note_${task.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Description,
+                                contentDescription = "メモを添付",
+                                tint = colors.noteAccent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text("メモ添付", style = MaterialTheme.typography.labelSmall, color = colors.noteAccent)
+                        }
+                    }
+                    Surface(
+                        onClick = onToggleQuickAddSubtask,
+                        shape = RectangleShape,
+                        color = colors.taskContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.testTag("task_quick_subtask_btn_${task.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "子タスクを追加",
+                                tint = colors.taskAccent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text("子タスク追加", style = MaterialTheme.typography.labelSmall, color = colors.taskAccent)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isQuickAddingSubtask) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 14.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextField(
+                    value = quickSubtaskTitle,
+                    onValueChange = onQuickSubtaskTitleChange,
+                    placeholder = { Text("子タスク名を入力…") },
+                    singleLine = true,
+                    shape = RectangleShape,
+                    colors = flatTextFieldColors(),
                     modifier = Modifier
                         .weight(1f)
+                        .testTag("quick_subtask_input_${task.id}")
+                )
+                Button(
+                    onClick = onConfirmQuickAddSubtask,
+                    enabled = quickSubtaskTitle.isNotBlank(),
+                    shape = RectangleShape,
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    modifier = Modifier
                         .height(48.dp)
-                        .testTag("save_task_button")
+                        .testTag("quick_subtask_save_${task.id}")
                 ) {
-                    Text("保存")
+                    Text("追加")
+                }
+            }
+        }
+
+        if (entry.subtasks.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f), RectangleShape)
+                    .padding(start = 18.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                entry.subtasks.forEach { subtask ->
+                    val subNotesCount = snapshot.attachedNotesFor(EntityType.TASK, subtask.id).size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onEditTask(subtask) }
+                            .padding(vertical = 2.dp)
+                            .testTag("subtask_row_${subtask.id}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SubdirectoryArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        IconButton(
+                            onClick = { onToggleTask(subtask) },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("subtask_toggle_${subtask.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (subtask.completed) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                contentDescription = if (subtask.completed) "子タスクを未完了に戻す" else "子タスクを完了にする",
+                                tint = if (subtask.completed) colors.taskAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = subtask.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (subtask.completed) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                textDecoration = if (subtask.completed) TextDecoration.LineThrough else TextDecoration.None,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                subtask.dueEpochMillis?.let { due ->
+                                    Text(
+                                        text = "期限 ${dateFmt.format(Date(due))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.taskAccent
+                                    )
+                                }
+                                if (subNotesCount > 0) {
+                                    Text(
+                                        text = "メモ${subNotesCount}件",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.noteAccent
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
