@@ -1,0 +1,66 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - "production/**"
+  pull_request:
+
+jobs:
+  unit-test-and-debug-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android 16 QPR2 SDK (API 36.1)
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.1.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Unit Tests and Assemble Debug APK
+        run: |
+          chmod +x gradlew
+          set +e
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace --console=plain > /tmp/gradle-ci.log 2>&1
+          status=$?
+          cat /tmp/gradle-ci.log
+          python3 .github/scripts/ci_report.py /tmp/gradle-ci.log "$status"
+          exit "$status"
+
+      - name: Verify Secrets .env Precedence (Non-Secret Sentinel)
+        run: |
+          set -euo pipefail
+          MANIFEST="app/build/intermediates/merged_manifest/debug/processDebugMainManifest/AndroidManifest.xml"
+          grep -q 'android:value="YOUR_GOOGLE_MAPS_API_KEY"' "$MANIFEST"
+          trap 'rm -f .env' EXIT
+          printf 'MAPS_API_KEY=DUMMY_SECRETS_PRIORITY_CHECK\n' > .env
+          ./gradlew :app:processDebugMainManifest --no-daemon --console=plain
+          grep -q 'android:value="DUMMY_SECRETS_PRIORITY_CHECK"' "$MANIFEST"
+          if grep -q 'android:value="YOUR_GOOGLE_MAPS_API_KEY"' "$MANIFEST"; then
+            echo "::error title=Secrets Precedence Check::FAIL: .env.example value remained after .env override"
+            exit 1
+          fi
+          rm -f .env
+          echo "::notice title=Secrets Precedence Check::PASS: .env.example used without .env; temporary non-secret .env overrode merged debug manifest"
+
+      - name: Upload Unit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn

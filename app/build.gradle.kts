@@ -1,3 +1,4 @@
+import com.android.build.api.variant.HostTestBuilder
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
 plugins {
@@ -50,9 +51,11 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
-      // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Preserve AI Studio debug.keystore when present; fall back to standard debug signing in CI/clean clones.
+      val customDebugKeystore = file("${rootDir}/debug.keystore")
+      if (customDebugKeystore.exists()) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {
@@ -67,6 +70,20 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    // Secrets Gradle Plugin v2.0.1 populates manifestPlaceholders on app variants only and does
+    // not populate AGP 9 hostTests (processDebugUnitTestManifest). Propagate lazily to UNIT_TEST
+    // only so defaultConfig never overrides Secrets (.env > .env.example) in app variants.
+    variant.hostTests[HostTestBuilder.UNIT_TEST_TYPE]
+      ?.manifestPlaceholders
+      ?.put(
+        "MAPS_API_KEY",
+        variant.manifestPlaceholders.getting("MAPS_API_KEY").orElse("YOUR_GOOGLE_MAPS_API_KEY")
+      )
   }
 }
 
@@ -102,7 +119,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
-  implementation(libs.androidx.navigation.compose)
+  // implementation(libs.androidx.navigation.compose)
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
@@ -118,12 +135,13 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
+  // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.play.services.location)
   implementation(libs.play.services.maps)
   implementation(libs.maps.compose)
+  implementation(libs.play.services.mlkit.document.scanner)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

@@ -861,7 +861,8 @@ fun extractPlainTextPreview(format: NoteFormat, content: String, maxChars: Int =
             .replace("**", "")
             .replace("`", "")
         NoteFormat.PDF -> "PDFファイル"
-        NoteFormat.IMAGE -> "画像ファイル"
+        NoteFormat.IMAGE -> "写真ファイル"
+        NoteFormat.FILE -> "ファイル"
         NoteFormat.LEGACY_TEXT -> content
     }
     return plain.replace(Regex("\\s+"), " ").trim().take(maxChars)

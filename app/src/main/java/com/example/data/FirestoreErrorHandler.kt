@@ -26,32 +26,29 @@ fun handleFirestoreError(
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
-
-    val providerInfoList = currentUser?.providerData?.map { provider ->
-        JSONObject().apply {
-            put("providerId", provider.providerId)
-            put("email", provider.email)
-        }
-    } ?: emptyList()
-
-    val authInfoJson = JSONObject().apply {
-        put("userId", currentUser?.uid)
-        put("email", currentUser?.email)
-        put("emailVerified", currentUser?.isEmailVerified)
-        put("tenantId", currentUser?.tenantId)
-        put("providerInfo", JSONArray(providerInfoList))
-    }
+    val isAuthenticated = FirebaseAuth.getInstance().currentUser != null
+    val sanitizedPath = sanitizeFirestorePath(path)
+    val errorCode = (rootError as? FirebaseFirestoreException)?.code?.name ?: rootError::class.java.simpleName
 
     val errorInfoJson = JSONObject().apply {
-        put("error", rootError.message ?: rootError.toString())
+        put("errorCode", errorCode)
         put("operationType", operationType.value)
-        put("path", path)
-        put("authInfo", authInfoJson)
+        put("path", sanitizedPath)
+        put("authenticated", isAuthenticated)
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    Log.e("FirestoreError", "Firestore operation failed: $jsonString")
     return jsonString
 }
+
+private fun sanitizeFirestorePath(rawPath: String?): String {
+    if (rawPath.isNullOrBlank()) return ""
+    val segments = rawPath.split("/")
+    return if (segments.size >= 2 && segments[0] == "users") {
+        (listOf("users", "[redacted]") + segments.drop(2)).joinToString("/")
+    } else {
+        rawPath
+    }
+}
+

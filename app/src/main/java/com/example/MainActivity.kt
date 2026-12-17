@@ -108,36 +108,48 @@ import com.example.data.SharedPrefsDriveFolderPreferencesStore
 import com.example.data.SharedPrefsPlacesQuotaStore
 import com.example.data.WorkspaceRepository
 import com.example.data.gws.DriveMediaCache
+import com.example.data.gws.DrivePickerClient
+import com.example.data.gws.DrivePickerLaunchResult
+import com.example.data.gws.DrivePickerOutcome
 import com.example.data.gws.GwsAuthManager
 import com.example.data.gws.GwsAuthResult
 import com.example.data.gws.GwsSyncService
-import com.example.data.gws.LocalPickedFile
 import com.example.data.gws.SharedPrefsGwsLinkStore
 import com.example.data.gws.SharedPrefsGwsSyncStateStore
+import com.example.data.gws.SharedPrefsLinkPlanRootFolderStore
 import com.example.data.map.PlaceGeocodingRepository
 import com.example.data.map.PlacesSearchRepository
+import com.example.data.pdf.DocumentScannerClient
+import com.example.data.pdf.ScanLaunchResult
+import com.example.data.pdf.ScanOutcome
 import com.example.model.AppThemeId
 import com.example.model.BottomNavSummaryDisplayModel
+import com.example.model.DriveCreationBoardReducer
+import com.example.model.DriveCreationPendingFile
 import com.example.model.DriveDomainLogic
-import com.example.model.DriveFolderRef
+import com.example.model.DriveFolderTreeLogic
 import com.example.model.EntityType
+import com.example.model.FileSourceMethod
+import com.example.model.FolderCreateAttribute
 import com.example.model.LinkedItemSummary
+import com.example.model.NoteFormat
 import com.example.model.NoteItem
+import com.example.model.PdfCreateMethod
+import com.example.model.PhotoPdfPageDraft
+import com.example.model.PhotoSourceMethod
 import com.example.model.ScheduleEvent
 import com.example.model.TaskDomainLogic
 import com.example.model.TaskItem
 import com.example.model.ThemeMode
 import com.example.model.UnifiedNoteListItem
-import com.example.ui.components.AddNoteThreeChoiceSheet
-import com.example.ui.components.DriveFolderPickerSheet
-import com.example.ui.components.DriveUploadReviewSheet
+import com.example.ui.components.FolderItemCreateBoardSheet
 import com.example.ui.components.LinkPickerSheet
 import com.example.ui.components.MediaPreviewDialog
 import com.example.ui.components.MinimalGwsStatusAction
 import com.example.ui.components.NoteAttachmentPickerSheet
-import com.example.ui.components.PhotoSourceChoiceSheet
 import com.example.ui.components.SettingsSheet
 import java.io.File
+import java.util.UUID
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.EventEditorSheet
@@ -197,12 +209,6 @@ private data class LinkPickerRequest(
     val sourceId: String,
     val initialTab: EntityType? = null
 )
-
-private enum class FolderPickerTarget {
-    UPLOAD_REVIEW,
-    TEXT_NOTE_EDITOR,
-    GWS_SETTINGS
-}
 
 @Composable
 private fun LinkPlanAppHost(
@@ -293,6 +299,7 @@ private fun LinkPlanAuthenticatedApp(
                 val placesQuotaStore = SharedPrefsPlacesQuotaStore(app.applicationContext)
                 val placesSearchRepo = PlacesSearchRepository(geocodingRepo, placesQuotaStore)
                 val workspaceCacheStore = FileWorkspaceLocalCacheStore(app.applicationContext)
+                val rootFolderStore = SharedPrefsLinkPlanRootFolderStore(app.applicationContext)
                 LinkPlanViewModel(
                     repository = repo,
                     gwsSyncService = gwsService,
@@ -304,7 +311,8 @@ private fun LinkPlanAuthenticatedApp(
                     appThemePreferencesStore = appThemePrefs,
                     calendarPreferencesStore = calendarPrefs,
                     placesSearchRepository = placesSearchRepo,
-                    workspaceCacheStore = workspaceCacheStore
+                    workspaceCacheStore = workspaceCacheStore,
+                    linkPlanRootFolderStore = rootFolderStore
                 )
             }
         }
@@ -332,10 +340,11 @@ private fun LinkPlanAuthenticatedApp(
     val holidayCountry by viewModel.holidayCountry.collectAsStateWithLifecycle()
     val holidaysByDate by viewModel.holidaysByDate.collectAsStateWithLifecycle()
     val holidayStatusMessage by viewModel.holidayStatusMessage.collectAsStateWithLifecycle()
-    val defaultDriveFolder by viewModel.defaultDriveFolder.collectAsStateWithLifecycle()
-    val driveBrowseState by viewModel.driveBrowseState.collectAsStateWithLifecycle()
-    val folderPickerState by viewModel.folderPickerState.collectAsStateWithLifecycle()
-    val uploadState by viewModel.uploadState.collectAsStateWithLifecycle()
+    val driveWorkspaceState by viewModel.driveWorkspaceState.collectAsStateWithLifecycle()
+    val driveCreationBoardState by viewModel.driveCreationBoardState.collectAsStateWithLifecycle()
+    val rootRecoveryState by viewModel.rootRecoveryState.collectAsStateWithLifecycle()
+    val noteBodyLoadState by viewModel.noteBodyLoadState.collectAsStateWithLifecycle()
+    val folderMoveDialogState by viewModel.folderMoveDialogState.collectAsStateWithLifecycle()
     val mediaPreviewState by viewModel.mediaPreviewState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val placeSearchUiState by viewModel.placeSearchUiState.collectAsStateWithLifecycle()
@@ -353,11 +362,9 @@ private fun LinkPlanAuthenticatedApp(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showAddNoteChoiceSheet by remember { mutableStateOf(false) }
-    var showPhotoSourceChoiceSheet by remember { mutableStateOf(false) }
-    var folderPickerTarget by remember { mutableStateOf<FolderPickerTarget?>(null) }
-    var pendingTextNoteFolder by remember { mutableStateOf<DriveFolderRef?>(null) }
+    var pendingTextNoteFolderId by remember { mutableStateOf("") }
     var pendingCameraCapture by remember { mutableStateOf<Pair<File, Uri>?>(null) }
+    var pendingAttachAfterPicker by remember { mutableStateOf<Pair<EntityType, String>?>(null) }
 
     var editingEvent by remember { mutableStateOf<ScheduleEvent?>(null) }
     var editingTask by remember { mutableStateOf<TaskItem?>(null) }
@@ -368,36 +375,77 @@ private fun LinkPlanAuthenticatedApp(
     var pendingEventForLocationPick by remember { mutableStateOf<ScheduleEvent?>(null) }
     var focusedMapPlaceId by remember { mutableStateOf<String?>(null) }
 
-    // Zero-permission camera capture via FileProvider + system camera app
+    val snapshot = (uiState as? WorkspaceUiState.Ready)?.snapshot ?: WorkspaceSnapshot()
+    val foldersById = remember(snapshot.notes) { DriveFolderTreeLogic.buildFoldersById(snapshot.notes) }
+
+    // Zero-permission camera capture -> fills FixedStepBoard (PHOTO)
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val capture = pendingCameraCapture
         pendingCameraCapture = null
         if (success && capture != null && capture.first.exists() && capture.first.length() > 0L) {
-            val picked = LocalPickedFile(
-                uri = capture.second,
-                displayName = capture.first.name,
+            val file = DriveCreationPendingFile(
+                id = UUID.randomUUID().toString(),
+                localUriString = capture.second.toString(),
+                editableName = capture.first.name,
                 mimeType = "image/jpeg",
                 sizeBytes = capture.first.length()
             )
-            viewModel.preparePickedFilesForUpload(listOf(picked), defaultDriveFolder)
+            viewModel.driveController.updateBoard { cur ->
+                DriveCreationBoardReducer.onFilesPickedForBoard(
+                    cur.copy(photoSourceMethod = PhotoSourceMethod.CAMERA),
+                    listOf(file)
+                )
+            }
         } else {
             capture?.first?.let { runCatching { it.delete() } }
         }
     }
 
-    // Zero-permission Android Photo Picker for selecting local images
+    // Zero-permission Android single Photo Picker -> FixedStepBoard (PHOTO)
     val pickVisualMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             val picked = DriveMediaCache.inspectPickedUri(context, uri, fallbackPrefix = "photo")
-            viewModel.preparePickedFilesForUpload(listOf(picked), defaultDriveFolder)
+            val file = DriveCreationPendingFile(
+                id = picked.uploadId,
+                localUriString = picked.uri.toString(),
+                editableName = picked.displayName,
+                mimeType = picked.mimeType,
+                sizeBytes = picked.sizeBytes
+            )
+            viewModel.driveController.updateBoard { cur ->
+                DriveCreationBoardReducer.onFilesPickedForBoard(
+                    cur.copy(photoSourceMethod = PhotoSourceMethod.GALLERY),
+                    listOf(file)
+                )
+            }
         }
     }
 
-    // Zero-permission SAF multi-file picker for PDF, images, Markdown, and text
+    // Multi-photo picker for Photos -> PDF reorder step
+    val pickMultiplePhotosLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(20)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val drafts = uris.map { uri ->
+                val inspected = DriveMediaCache.inspectPickedUri(context, uri, fallbackPrefix = "photo")
+                PhotoPdfPageDraft(
+                    pageId = UUID.randomUUID().toString(),
+                    uriString = inspected.uri.toString(),
+                    displayName = inspected.displayName,
+                    sizeBytes = inspected.sizeBytes
+                )
+            }
+            viewModel.driveController.updateBoard { cur ->
+                DriveCreationBoardReducer.onPhotoPdfPagesAdded(cur, drafts)
+            }
+        }
+    }
+
+    // Zero-permission SAF picker for Existing PDF or Local File -> FixedStepBoard
     val openDocumentsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -405,16 +453,110 @@ private fun LinkPlanAuthenticatedApp(
             val inspected = uris.map { uri ->
                 DriveMediaCache.inspectPickedUri(context, uri, fallbackPrefix = "file")
             }
-            val supported = inspected.filter {
-                DriveDomainLogic.isSupportedNoteOrMediaFile(it.mimeType, it.displayName, trashed = false)
+            val files = inspected.map {
+                DriveCreationPendingFile(
+                    id = it.uploadId,
+                    localUriString = it.uri.toString(),
+                    editableName = it.displayName,
+                    mimeType = it.mimeType,
+                    sizeBytes = it.sizeBytes
+                )
             }
-            if (supported.isEmpty()) {
-                viewModel.showMessage("選択したファイルは対応形式（PDF・画像・Markdown・テキスト）ではありません。")
-            } else {
-                if (supported.size < inspected.size) {
-                    viewModel.showMessage("非対応形式を除外し、${supported.size}件を選択しました。")
+            viewModel.driveController.updateBoard { cur ->
+                val prepared = if (cur.selectedAttribute == FolderCreateAttribute.PDF) {
+                    cur.copy(pdfMethod = PdfCreateMethod.EXISTING_PDF)
+                } else {
+                    cur.copy(fileSourceMethod = FileSourceMethod.DEVICE_LOCAL)
                 }
-                viewModel.preparePickedFilesForUpload(supported, defaultDriveFolder)
+                DriveCreationBoardReducer.onFilesPickedForBoard(prepared, files)
+            }
+        }
+    }
+
+    // Official ML Kit Document Scanner result -> FixedStepBoard (SCAN_TO_PDF)
+    val documentScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        when (val outcome = DocumentScannerClient.parseScanResult(result.resultCode, result.data)) {
+            is ScanOutcome.ScannedPdf -> {
+                val picked = DriveMediaCache.inspectPickedUri(context, outcome.pdfUri, fallbackPrefix = "scan")
+                val file = DriveCreationPendingFile(
+                    id = picked.uploadId,
+                    localUriString = outcome.pdfUri.toString(),
+                    editableName = picked.displayName,
+                    mimeType = NoteFormat.PDF_MIME,
+                    sizeBytes = picked.sizeBytes
+                )
+                viewModel.driveController.updateBoard { cur ->
+                    DriveCreationBoardReducer.onScannedPdfReady(cur, file, outcome.pageCount)
+                }
+            }
+            is ScanOutcome.Error -> viewModel.showMessage(outcome.message)
+            ScanOutcome.Cancelled -> Unit
+        }
+    }
+
+    // Official Google Picker (drive.file PICKER_OAUTH_TRIGGER) result -> non-moving reference import
+    val drivePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val activity = context.findActivity() ?: return@rememberLauncherForActivityResult
+        val attachReq = pendingAttachAfterPicker
+        pendingAttachAfterPicker = null
+        when (val outcome = DrivePickerClient.extractPickerResult(activity, result.resultCode, result.data)) {
+            is DrivePickerOutcome.Picked -> {
+                viewModel.handlePickerResult(outcome.accessToken, outcome.fileIds) { imported ->
+                    if (attachReq != null && imported.isNotEmpty()) {
+                        viewModel.attachUnifiedItemsToEntity(
+                            attachReq.first,
+                            attachReq.second,
+                            imported.map { DriveDomainLogic.noteToUnified(it, "取り込んだ資料") }
+                        )
+                    }
+                }
+            }
+            DrivePickerOutcome.EmptySelection -> viewModel.showMessage("ファイルが選択されませんでした。")
+            is DrivePickerOutcome.Error -> viewModel.showMessage(outcome.message)
+            DrivePickerOutcome.Cancelled -> Unit
+        }
+    }
+
+    fun launchDrivePicker(mimeTypes: List<String> = emptyList(), attachTo: Pair<EntityType, String>? = null) {
+        val activity = context.findActivity() ?: return
+        pendingAttachAfterPicker = attachTo
+        scope.launch {
+            when (val res = DrivePickerClient.requestPickerIntent(activity, allowMultiple = true, mimeTypes = mimeTypes)) {
+                is DrivePickerLaunchResult.LaunchPendingIntent -> {
+                    drivePickerLauncher.launch(IntentSenderRequest.Builder(res.pendingIntent.intentSender).build())
+                }
+                is DrivePickerLaunchResult.ImmediatePicked -> {
+                    val req = pendingAttachAfterPicker
+                    pendingAttachAfterPicker = null
+                    viewModel.handlePickerResult(res.accessToken, res.fileIds) { imported ->
+                        if (req != null && imported.isNotEmpty()) {
+                            viewModel.attachUnifiedItemsToEntity(
+                                req.first, req.second,
+                                imported.map { DriveDomainLogic.noteToUnified(it, "取り込んだ資料") }
+                            )
+                        }
+                    }
+                }
+                is DrivePickerLaunchResult.Failure -> {
+                    pendingAttachAfterPicker = null
+                    viewModel.showMessage(res.message)
+                }
+            }
+        }
+    }
+
+    fun launchDocumentScanner() {
+        val activity = context.findActivity() ?: return
+        scope.launch {
+            when (val res = DocumentScannerClient.requestStartScanIntent(activity)) {
+                is ScanLaunchResult.LaunchScanner -> {
+                    documentScannerLauncher.launch(IntentSenderRequest.Builder(res.intentSender).build())
+                }
+                is ScanLaunchResult.Failure -> viewModel.showMessage(res.message)
             }
         }
     }
@@ -466,8 +608,6 @@ private fun LinkPlanAuthenticatedApp(
         }
     }
 
-    val snapshot = (uiState as? WorkspaceUiState.Ready)?.snapshot ?: WorkspaceSnapshot()
-
     fun requestToggleTask(task: TaskItem) {
         if (!task.completed && TaskDomainLogic.parentHasIncompleteSubtasks(task.id, snapshot.tasks)) {
             pendingParentCompleteTask = task
@@ -476,33 +616,19 @@ private fun LinkPlanAuthenticatedApp(
         }
     }
 
-    fun noteToUnified(note: NoteItem): UnifiedNoteListItem {
-        val meta = note.fileMeta
-        return UnifiedNoteListItem(
-            stableKey = "note_${note.id}",
-            noteItem = note,
-            gwsFileId = note.gwsFileId,
-            title = note.title,
-            format = note.noteFormat,
-            mimeType = note.gwsMimeType ?: note.noteFormat.mimeType,
-            previewText = note.plainPreviewText(120),
-            webViewLink = note.gwsWebViewLink,
-            thumbnailLink = meta?.thumbnailLink,
-            fileSizeBytes = meta?.fileSizeBytes,
-            updatedEpochMillis = meta?.modifiedEpochMillis ?: (note.updatedAt ?: note.createdAt)?.toDate()?.time ?: 0L,
-            pinned = note.pinned,
-            colorKey = note.colorKey,
-            tags = note.tags,
-            syncedWithGws = note.isSyncedWithGws,
-            parentFolderId = meta?.parentFolderId,
-            parentFolderName = meta?.parentFolderName
-        )
-    }
-
     fun openNoteOrMedia(note: NoteItem) {
-        if (note.isBinaryMedia) {
-            viewModel.openMediaPreview(context, noteToUnified(note))
+        val locLabel = if (note.v2Meta?.isImported == true) "取り込んだ資料" else {
+            DriveFolderTreeLogic.formatFolderPath(
+                driveWorkspaceState.effectiveRootFolderId,
+                folderId = note.v2Meta?.parentFolderId,
+                foldersById = foldersById
+            )
+        }
+        if (note.noteFormat.isBinaryMedia) {
+            viewModel.driveController.openMediaPreview(context, DriveDomainLogic.noteToUnified(note, locLabel))
         } else {
+            pendingTextNoteFolderId = note.v2Meta?.parentFolderId ?: driveWorkspaceState.activeFolderId
+            viewModel.driveController.loadNoteBodyForEdit(note)
             editingNote = note
         }
     }
@@ -535,12 +661,7 @@ private fun LinkPlanAuthenticatedApp(
             EntityType.NOTE -> {
                 val note = snapshot.notes.firstOrNull { it.id == item.entityId }
                 if (note != null) {
-                    if (note.isBinaryMedia) {
-                        viewModel.openMediaPreview(context, noteToUnified(note))
-                    } else {
-                        selectedTab = 3
-                        editingNote = note
-                    }
+                    openNoteOrMedia(note)
                 } else {
                     viewModel.showMessage("参照先のメモ・ファイルは削除されたか取得できません。添付解除できます。")
                 }
@@ -701,7 +822,10 @@ private fun LinkPlanAuthenticatedApp(
                                         endEpochMillis = selectedDateMillis + 3_600_000L
                                     )
                                     2 -> editingTask = TaskItem()
-                                    3 -> showAddNoteChoiceSheet = true
+                                    3 -> viewModel.driveController.openCreateBoard(
+                                        driveWorkspaceState.activeFolderId,
+                                        foldersById
+                                    )
                                 }
                             },
                             shape = RectangleShape,
@@ -714,7 +838,7 @@ private fun LinkPlanAuthenticatedApp(
                                 contentDescription = when (selectedTab) {
                                     0, 1 -> "新しい予定を追加"
                                     2 -> "新しいタスクを追加"
-                                    else -> "新しいメモを追加"
+                                    else -> "資料を追加・作成"
                                 }
                             )
                         }
@@ -787,7 +911,12 @@ private fun LinkPlanAuthenticatedApp(
                                         )
                                     },
                                     onQuickAddTask = { editingTask = TaskItem() },
-                                    onQuickAddNote = { showAddNoteChoiceSheet = true },
+                                    onQuickAddNote = {
+                                        viewModel.driveController.openCreateBoard(
+                                            driveWorkspaceState.activeFolderId,
+                                            foldersById
+                                        )
+                                    },
                                     onEventClick = { editingEvent = it },
                                     onTaskClick = { editingTask = it },
                                     onToggleTask = ::requestToggleTask,
@@ -829,20 +958,49 @@ private fun LinkPlanAuthenticatedApp(
                                 )
                                 3 -> NotesScreen(
                                     snapshot = state.snapshot,
-                                    driveBrowseState = driveBrowseState,
+                                    workspaceState = driveWorkspaceState,
+                                    recoveryBoardState = rootRecoveryState,
+                                    moveDialogState = folderMoveDialogState,
                                     gwsConnected = gwsSyncState.connected,
                                     gwsAuthHeader = viewModel.currentGwsAuthHeader(),
-                                    onRefreshDriveBrowse = { q, cat -> viewModel.refreshDriveBrowse(q, cat) },
-                                    onLoadMoreDriveFiles = { viewModel.loadMoreDriveFiles() },
-                                    onOpenItem = { item ->
-                                        if (item.format.isBinaryMedia) {
-                                            viewModel.openMediaPreview(context, item)
-                                        } else {
-                                            viewModel.openUnifiedTextNoteForEdit(item) { draft ->
-                                                pendingTextNoteFolder = defaultDriveFolder
-                                                editingNote = draft
-                                            }
-                                        }
+                                    onConnectGws = { launchGwsAuthorization() },
+                                    onRefreshRoot = { viewModel.verifyDriveRootFolder() },
+                                    onRecoveryStep = { step -> viewModel.driveController.advanceRootRecoveryStep(step) },
+                                    onRecoverMissingRoot = {
+                                        viewModel.driveController.recoverMissingRoot(state.snapshot.notes, state.snapshot.links)
+                                    },
+                                    onSelectSectionTab = { tab -> viewModel.driveController.selectSectionTab(tab) },
+                                    onOpenFolder = { fid ->
+                                        viewModel.driveController.openFolder(fid, state.snapshot.notes, state.snapshot.links)
+                                    },
+                                    onNavigateUp = {
+                                        viewModel.driveController.navigateUp(foldersById, state.snapshot.notes, state.snapshot.links)
+                                    },
+                                    onRefreshCurrentFolder = {
+                                        viewModel.driveController.refreshCurrentFolder(state.snapshot.notes, state.snapshot.links)
+                                    },
+                                    onCreateSubfolder = { parentId, name, siblings ->
+                                        viewModel.driveController.createSubfolder(parentId, name, siblings)
+                                    },
+                                    onRenameEntry = { note, newName, siblings ->
+                                        viewModel.driveController.renameEntry(note, newName, siblings)
+                                    },
+                                    onOpenMoveDialog = { note -> viewModel.driveController.openMoveDialog(note) },
+                                    onSelectMoveTargetParent = { pid -> viewModel.driveController.selectMoveTargetParent(pid) },
+                                    onConfirmMove = { viewModel.driveController.confirmMove(state.snapshot.notes) },
+                                    onDismissMoveDialog = { viewModel.driveController.dismissMoveDialog() },
+                                    onDeleteEntry = { note -> viewModel.deleteNote(note) },
+                                    onFilterCategoryChange = { cat -> viewModel.driveController.setFilterCategory(cat) },
+                                    onSearchQueryChange = { q -> viewModel.driveController.setSearchQuery(q, state.snapshot.notes) },
+                                    onSearchModeChange = { mode -> viewModel.driveController.setSearchMode(mode, state.snapshot.notes) },
+                                    onOpenCreateBoard = { folderId -> viewModel.driveController.openCreateBoard(folderId, foldersById) },
+                                    onLaunchPickerImport = { launchDrivePicker() },
+                                    onOpenMediaPreview = { item -> viewModel.driveController.openMediaPreview(context, item) },
+                                    onOpenTextEditor = { note -> openNoteOrMedia(note) },
+                                    onExportMemoToPdf = { note -> viewModel.driveController.openMemoToPdfBoard(note, foldersById) },
+                                    onOpenInDrive = { url ->
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                            .onFailure { viewModel.showMessage("Googleドライブを開けませんでした。") }
                                     },
                                     onTogglePin = { viewModel.toggleNotePinned(it) },
                                     onLinkedItemClick = ::openLinkedItem,
@@ -935,11 +1093,8 @@ private fun LinkPlanAuthenticatedApp(
             syncState = gwsSyncState,
             onConnectGws = { launchGwsAuthorization() },
             onSyncNow = { viewModel.syncNowWithGws() },
-            defaultDriveFolder = defaultDriveFolder,
-            onChangeDefaultDriveFolder = {
-                viewModel.openFolderPicker()
-                folderPickerTarget = FolderPickerTarget.GWS_SETTINGS
-            },
+            rootFolderStatus = driveWorkspaceState.rootStatus,
+            onVerifyRootFolder = { viewModel.verifyDriveRootFolder() },
             userEmail = userEmail,
             appVersionName = BuildConfig.VERSION_NAME,
             onSignOut = {
@@ -949,29 +1104,33 @@ private fun LinkPlanAuthenticatedApp(
         )
     }
 
-    if (showAddNoteChoiceSheet) {
-        AddNoteThreeChoiceSheet(
-            onSelectPhoto = { showPhotoSourceChoiceSheet = true },
-            onSelectFile = {
+    if (driveCreationBoardState.isOpen) {
+        FolderItemCreateBoardSheet(
+            state = driveCreationBoardState,
+            rootFolderId = driveWorkspaceState.effectiveRootFolderId,
+            foldersById = foldersById,
+            allNotes = snapshot.notes,
+            gwsConnected = gwsSyncState.connected,
+            onUpdateState = { viewModel.driveController.updateBoard(it) },
+            onOpenNewTextEditor = { attr, folderId ->
+                pendingTextNoteFolderId = folderId
+                editingNote = viewModel.driveController.newTextNoteDraft(attr, folderId)
+            },
+            onLaunchDocumentScanner = { launchDocumentScanner() },
+            onLaunchMultiPhotoPicker = {
                 runCatching {
-                    openDocumentsLauncher.launch(
-                        arrayOf("application/pdf", "image/*", "text/markdown", "text/x-markdown", "text/plain")
+                    pickMultiplePhotosLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
-                }.onFailure {
-                    viewModel.showMessage("ファイル選択画面を開けませんでした。")
-                }
+                }.onFailure { viewModel.showMessage("写真選択画面を開けませんでした。") }
             },
-            onSelectText = {
-                pendingTextNoteFolder = defaultDriveFolder
-                editingNote = NoteItem()
+            onLaunchLocalPdfPicker = {
+                runCatching {
+                    openDocumentsLauncher.launch(arrayOf("application/pdf"))
+                }.onFailure { viewModel.showMessage("PDF選択画面を開けませんでした。") }
             },
-            onDismiss = { showAddNoteChoiceSheet = false }
-        )
-    }
-
-    if (showPhotoSourceChoiceSheet) {
-        PhotoSourceChoiceSheet(
-            onTakePhoto = {
+            onLaunchDrivePicker = { mimes -> launchDrivePicker(mimeTypes = mimes) },
+            onLaunchCamera = {
                 try {
                     val fileAndUri = DriveMediaCache.createCameraCaptureFileAndUri(context)
                     pendingCameraCapture = fileAndUri
@@ -984,71 +1143,28 @@ private fun LinkPlanAuthenticatedApp(
                     viewModel.showMessage("カメラの起動に失敗しました。")
                 }
             },
-            onPickLocalImage = {
+            onLaunchPhotoPicker = {
                 runCatching {
                     pickVisualMediaLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
-                }.onFailure {
-                    viewModel.showMessage("画像選択画面を開けませんでした。")
-                }
+                }.onFailure { viewModel.showMessage("画像選択画面を開けませんでした。") }
             },
-            onBack = { showAddNoteChoiceSheet = true },
-            onDismiss = { showPhotoSourceChoiceSheet = false }
-        )
-    }
-
-    if (uploadState.hasItems) {
-        DriveUploadReviewSheet(
-            state = uploadState,
-            gwsConnected = gwsSyncState.connected,
-            onChangeFolderClick = {
-                viewModel.openFolderPicker()
-                folderPickerTarget = FolderPickerTarget.UPLOAD_REVIEW
+            onLaunchLocalFilePicker = {
+                runCatching {
+                    openDocumentsLauncher.launch(arrayOf("*/*"))
+                }.onFailure { viewModel.showMessage("ファイル選択画面を開けませんでした。") }
             },
-            onFileNameChange = { id, newName -> viewModel.updatePendingUploadFileName(id, newName) },
-            onApplyDuplicateRename = { id, suggestion -> viewModel.applyDuplicateRename(id, suggestion) },
-            onConfirmAllowSameName = { id -> viewModel.confirmAllowSameName(id) },
-            onRemoveItem = { id -> viewModel.removePendingUploadItem(id) },
             onConnectGws = { launchGwsAuthorization() },
-            onUploadOrRetry = { viewModel.executePendingUploads(context) },
-            onDismiss = { viewModel.clearUploadState() }
-        )
-    }
-
-    if (folderPickerTarget != null) {
-        val activeTarget = folderPickerTarget
-        DriveFolderPickerSheet(
-            state = folderPickerState,
-            gwsConnected = gwsSyncState.connected,
-            onConnectGws = { launchGwsAuthorization() },
-            onNavigateInto = { folder -> viewModel.navigateIntoFolder(folder) },
-            onNavigateUp = { viewModel.navigateUpFolder() },
-            onBreadcrumbClick = { idx -> viewModel.navigateToBreadcrumb(idx) },
-            onSearchQueryChange = { q -> viewModel.searchDriveFolders(q) },
-            onCreateFolder = { name -> viewModel.createFolderInCurrent(name) },
-            onSelectFolder = { chosen ->
-                when (activeTarget) {
-                    FolderPickerTarget.UPLOAD_REVIEW -> viewModel.updateUploadDestinationFolder(chosen, rememberAsDefault = true)
-                    FolderPickerTarget.TEXT_NOTE_EDITOR -> {
-                        pendingTextNoteFolder = chosen
-                        viewModel.setDefaultDriveFolder(chosen)
-                    }
-                    FolderPickerTarget.GWS_SETTINGS -> {
-                        viewModel.setDefaultDriveFolder(chosen)
-                        viewModel.showMessage("既定の保存先フォルダを「${chosen.name}」に変更しました")
-                    }
-                    null -> Unit
-                }
-            },
-            onDismiss = { folderPickerTarget = null }
+            onExecuteSave = { viewModel.driveController.executeBoardSave(context, snapshot.notes) },
+            onDismiss = { viewModel.driveController.closeCreateBoard() }
         )
     }
 
     mediaPreviewState?.let { preview ->
         MediaPreviewDialog(
             state = preview,
-            onRetryDownload = { viewModel.openMediaPreview(context, preview.item) },
+            onRetryDownload = { viewModel.driveController.openMediaPreview(context, preview.item) },
             onOpenInDrive = { url ->
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -1068,7 +1184,7 @@ private fun LinkPlanAuthenticatedApp(
                     viewModel.showMessage("この端末にPDFを表示できる外部アプリが見つかりませんでした。")
                 }
             },
-            onDismiss = { viewModel.dismissMediaPreview() }
+            onDismiss = { viewModel.driveController.dismissMediaPreview() }
         )
     }
 
@@ -1147,17 +1263,26 @@ private fun LinkPlanAuthenticatedApp(
     }
 
     editingNote?.let { note ->
+        val resolvedFolderId = pendingTextNoteFolderId.ifBlank { driveWorkspaceState.activeFolderId }
+        val resolvedFolderPath = DriveFolderTreeLogic.formatFolderPath(
+            driveWorkspaceState.effectiveRootFolderId,
+            folderId = resolvedFolderId,
+            foldersById = foldersById
+        )
         NoteEditorSheet(
             initialNote = note,
+            bodyLoadState = noteBodyLoadState,
             snapshot = snapshot,
             gwsConnected = gwsSyncState.connected,
-            destinationFolder = pendingTextNoteFolder ?: defaultDriveFolder,
-            onChangeDestinationFolder = {
-                viewModel.openFolderPicker()
-                folderPickerTarget = FolderPickerTarget.TEXT_NOTE_EDITOR
-            },
-            onSave = { updated, sync, destFolderId ->
-                viewModel.saveNote(updated, sync, destinationFolderId = destFolderId)
+            destinationFolderId = resolvedFolderId,
+            destinationFolderPath = resolvedFolderPath,
+            rootFolderId = driveWorkspaceState.effectiveRootFolderId,
+            foldersById = foldersById,
+            onSelectDestinationFolder = { pendingTextNoteFolderId = it },
+            onRetryLoadBody = { viewModel.driveController.loadNoteBodyForEdit(it) },
+            onExportToPdf = { viewModel.driveController.openMemoToPdfBoard(it, foldersById) },
+            onSave = { draft, body, targetFolderId, fmt ->
+                viewModel.driveController.saveTextNote(draft, body, targetFolderId, fmt) {}
             },
             onDelete = if (note.id.isNotBlank()) { toDelete -> viewModel.deleteNote(toDelete) } else null,
             onAddLinkClick = { targetNote ->
@@ -1171,7 +1296,8 @@ private fun LinkPlanAuthenticatedApp(
             onUnlinkClick = { viewModel.unlinkEntities(it) },
             onDismiss = {
                 editingNote = null
-                pendingTextNoteFolder = null
+                pendingTextNoteFolderId = ""
+                viewModel.driveController.resetNoteBodyState()
             }
         )
     }
@@ -1194,10 +1320,13 @@ private fun LinkPlanAuthenticatedApp(
             sourceType = sourceType,
             sourceId = sourceId,
             snapshot = snapshot,
-            driveBrowseState = driveBrowseState,
+            rootFolderId = driveWorkspaceState.effectiveRootFolderId,
             gwsConnected = gwsSyncState.connected,
             gwsAuthHeader = viewModel.currentGwsAuthHeader(),
-            onRefreshDriveSearch = { q, cat -> viewModel.refreshDriveBrowse(q, cat) },
+            onLaunchPickerToImport = {
+                noteAttachRequest = null
+                launchDrivePicker(attachTo = sourceType to sourceId)
+            },
             onAttachItems = { items ->
                 viewModel.attachUnifiedItemsToEntity(sourceType, sourceId, items)
             },

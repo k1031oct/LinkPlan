@@ -166,11 +166,15 @@ enum class NoteFormat(val mimeType: String, val displayLabel: String) {
     DOCUMENT("application/vnd.google-apps.document", "ドキュメント"),
     MARKDOWN("text/markdown", "Markdown"),
     PDF("application/pdf", "PDF"),
-    IMAGE("image/jpeg", "画像"),
+    IMAGE("image/jpeg", "写真"),
+    FILE("application/octet-stream", "ファイル"),
     LEGACY_TEXT("text/plain", "テキスト");
 
     val isBinaryMedia: Boolean
-        get() = this == PDF || this == IMAGE
+        get() = this == PDF || this == IMAGE || this == FILE
+
+    val isTextEditableNote: Boolean
+        get() = this == DOCUMENT || this == MARKDOWN || this == LEGACY_TEXT
 
     companion object {
         const val GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
@@ -178,6 +182,7 @@ enum class NoteFormat(val mimeType: String, val displayLabel: String) {
         const val MARKDOWN_MIME = "text/markdown"
         const val PLAIN_TEXT_MIME = "text/plain"
         const val PDF_MIME = "application/pdf"
+        const val GENERIC_FILE_MIME = "application/octet-stream"
 
         private val IMAGE_EXTENSIONS = setOf(
             ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif", ".bmp", ".avif"
@@ -187,11 +192,19 @@ enum class NoteFormat(val mimeType: String, val displayLabel: String) {
             val normalized = mimeType?.trim()?.lowercase().orEmpty()
             val lowerName = fileNameHint?.trim()?.lowercase().orEmpty()
             return when {
+                normalized == GOOGLE_FOLDER_MIME -> FILE
                 normalized == PDF_MIME || lowerName.endsWith(".pdf") -> PDF
                 normalized.startsWith("image/") || IMAGE_EXTENSIONS.any { lowerName.endsWith(it) } -> IMAGE
                 normalized == GOOGLE_DOC_MIME -> DOCUMENT
                 normalized == MARKDOWN_MIME || normalized == "text/x-markdown" || lowerName.endsWith(".md") -> MARKDOWN
-                else -> LEGACY_TEXT
+                normalized == PLAIN_TEXT_MIME || normalized.isEmpty() -> {
+                    if (normalized == PLAIN_TEXT_MIME || lowerName.endsWith(".txt") || !lowerName.contains('.')) {
+                        LEGACY_TEXT
+                    } else {
+                        FILE
+                    }
+                }
+                else -> FILE
             }
         }
     }
@@ -202,29 +215,29 @@ enum class NoteFilterCategory(val displayLabel: String) {
     DOCUMENT("ドキュメント"),
     MARKDOWN("Markdown"),
     PDF("PDF"),
-    IMAGE("画像");
+    IMAGE("写真"),
+    FILE("ファイル");
 
     fun matches(format: NoteFormat): Boolean = when (this) {
         ALL -> true
-        DOCUMENT -> format == NoteFormat.DOCUMENT || format == NoteFormat.LEGACY_TEXT
+        DOCUMENT -> format == NoteFormat.DOCUMENT
         MARKDOWN -> format == NoteFormat.MARKDOWN
         PDF -> format == NoteFormat.PDF
         IMAGE -> format == NoteFormat.IMAGE
+        FILE -> format == NoteFormat.FILE || format == NoteFormat.LEGACY_TEXT
     }
 }
 
 data class DriveFolderRef(
     val id: String,
     val name: String,
-    val pathDisplay: String,
-    val isShared: Boolean = false
+    val pathDisplay: String
 ) {
     companion object {
-        val MY_DRIVE_ROOT = DriveFolderRef(
-            id = "root",
-            name = "マイドライブ",
-            pathDisplay = "マイドライブ",
-            isShared = false
+        val LINKPLAN_ROOT = DriveFolderRef(
+            id = "",
+            name = "LinkPlan",
+            pathDisplay = "LinkPlan"
         )
     }
 }
@@ -452,10 +465,36 @@ data class NoteItem(
         get() = noteFormat.isBinaryMedia
 
     @get:Exclude
+    val v2Meta: DriveEntryMetaV2?
+        get() = DriveMetaCodec.decode(content)
+
+    @get:Exclude
+    val isV2DriveEntry: Boolean
+        get() = DriveMetaCodec.isV2DriveEntry(this)
+
+    @get:Exclude
+    val isV2Folder: Boolean
+        get() = DriveMetaCodec.isV2Folder(this)
+
+    @get:Exclude
     val fileMeta: DriveFileMeta?
         get() = if (isBinaryMedia) NoteFileMetaCodec.decode(content) else null
 
     fun plainPreviewText(maxChars: Int = 200): String {
+        val v2 = v2Meta
+        if (v2 != null) {
+            val sizeLabel = DriveDomainLogic.formatFileSize(v2.fileSizeBytes)
+            val stateLabel = DriveMetaCodec.accessStateLabel(v2.accessState)
+            val originLabel = when (v2.kind) {
+                DriveEntryKind.FOLDER -> "フォルダ"
+                DriveEntryKind.IMPORTED_FILE -> "取り込んだ資料"
+                DriveEntryKind.MANAGED_FILE -> noteFormat.displayLabel
+            }
+            return listOfNotNull(stateLabel ?: originLabel, sizeLabel)
+                .joinToString("・")
+                .take(maxChars)
+        }
+        if (DriveMetaCodec.isEncoded(content)) return ""
         if (isBinaryMedia) {
             val meta = fileMeta
             val sizeLabel = DriveDomainLogic.formatFileSize(meta?.fileSizeBytes)

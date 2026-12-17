@@ -1,13 +1,7 @@
 package com.example.data.gws
 
 import com.example.model.CalendarDomainLogic
-import com.example.model.DriveDomainLogic
-import com.example.model.DriveFileMeta
 import com.example.model.EventMetaCodec
-import com.example.model.HtmlEntityDecoder
-import com.example.model.NoteFileMetaCodec
-import com.example.model.NoteFormat
-import com.example.model.NoteItem
 import com.example.model.ScheduleEvent
 import com.example.model.SyncSource
 import com.example.model.TaskDomainLogic
@@ -21,7 +15,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Thrown when a stored incremental sync token (Calendar syncToken, Drive pageToken, or Tasks updatedMin)
+ * Thrown when a stored incremental sync token (Calendar syncToken or Tasks updatedMin)
  * is rejected by Google APIs (typically HTTP 410 GONE or HTTP 400 invalid sync token) and requires
  * clearing the token and performing a clean full resync.
  */
@@ -205,19 +199,6 @@ object GwsDiffEngine {
             existing.gwsParentTaskId == candidate.gwsParentTaskId
     }
 
-    fun isNoteContentEqual(existing: NoteItem?, candidate: NoteItem): Boolean {
-        if (existing == null || existing.id.isBlank()) return false
-        return existing.title.trim().take(200) == candidate.title.trim().take(200) &&
-            existing.content.take(50_000) == candidate.content.take(50_000) &&
-            existing.pinned == candidate.pinned &&
-            existing.colorKey == candidate.colorKey &&
-            existing.tags == candidate.tags &&
-            existing.syncSource == candidate.syncSource &&
-            existing.gwsFileId == candidate.gwsFileId &&
-            existing.gwsMimeType == candidate.gwsMimeType &&
-            existing.gwsWebViewLink == candidate.gwsWebViewLink
-    }
-
     fun buildTaskFingerprint(dto: GwsTaskDto): String = listOf(
         dto.etag.orEmpty(),
         dto.updated.orEmpty(),
@@ -227,17 +208,6 @@ object GwsDiffEngine {
         dto.parent.orEmpty(),
         dto.notes.orEmpty(),
         (dto.deleted == true).toString()
-    ).joinToString("|")
-
-    fun buildDriveFileFingerprint(dto: GwsDriveFileDto): String = listOf(
-        dto.modifiedTime.orEmpty(),
-        dto.name.orEmpty(),
-        dto.mimeType.orEmpty(),
-        dto.size.orEmpty(),
-        dto.webViewLink.orEmpty(),
-        dto.thumbnailLink.orEmpty(),
-        dto.parents?.firstOrNull().orEmpty(),
-        (dto.trashed == true).toString()
     ).joinToString("|")
 
     /**
@@ -716,205 +686,4 @@ object GwsDiffEngine {
         )
     }
 
-    /**
-     * Incremental Google Drive sync using `changes.getStartPageToken` + `changes.list(pageToken)`:
-     * - When `drivePageToken` is present: consumes only changed/removed file deltas.
-     * - On HTTP 410/400: clears `drivePageToken` and falls back to initial baseline sync.
-     * - Deletes local synced notes ONLY when `change.removed == true` or `file.trashed == true`.
-     * - Skips re-downloading/exporting and Firestore writes when file fingerprint is unchanged.
-     * - Advances `drivePageToken` & fingerprints ONLY after batch commit succeeds.
-     */
-    suspend fun syncDriveIncremental(
-        userId: String,
-        existingNotes: List<NoteItem>,
-        syncStateStore: GwsSyncStateStore,
-        fetchStartPageToken: suspend () -> String,
-        fetchChangesPage: suspend (pageToken: String) -> GwsDriveChangesResponse,
-        fetchInitialFiles: suspend () -> List<GwsDriveFileDto>,
-        resolveTextContent: suspend (fileDto: GwsDriveFileDto, format: NoteFormat, matched: NoteItem?) -> String,
-        commitNotesBatch: suspend (
-            upserts: List<Pair<NoteItem, Boolean>>,
-            deleteIds: List<String>
-        ) -> Result<Int>
-    ): IncrementalSyncMetrics {
-        val fpKey = "drive"
-        val existingByFileId = existingNotes
-            .filter { !it.gwsFileId.isNullOrBlank() }
-            .associateBy { it.gwsFileId!! }
-            .toMutableMap()
-        val storedFingerprints = syncStateStore.getFingerprints(userId, fpKey).toMutableMap()
-
-        var activePageToken = syncStateStore.getDrivePageToken(userId)
-        var usedIncremental = false
-        var fellBackToFull = false
-
-        val upserts = mutableListOf<Pair<NoteItem, Boolean>>()
-        val deleteIds = mutableListOf<String>()
-        var skipped = 0
-        var nextPageTokenToSave: String? = null
-
-        suspend fun processActiveFile(fileDto: GwsDriveFileDto) {
-            val fileId = fileDto.id?.trim()?.takeIf { it.isNotEmpty() } ?: return
-            val fileName = fileDto.name?.trim()?.takeIf { it.isNotEmpty() } ?: "無題のファイル"
-            val rawMime = fileDto.mimeType ?: NoteFormat.PLAIN_TEXT_MIME
-            if (!DriveDomainLogic.isSupportedNoteOrMediaFile(rawMime, fileName, fileDto.trashed == true)) {
-                return
-            }
-
-            val matched = existingByFileId[fileId]
-            val fp = buildDriveFileFingerprint(fileDto)
-            val format = NoteFormat.fromMimeType(rawMime, fileName)
-            val needsLegacyEntityRepair = matched != null &&
-                format == NoteFormat.DOCUMENT &&
-                HtmlEntityDecoder.containsEncodedNumericEntity(matched.content)
-            if (matched != null && storedFingerprints[fileId] == fp && !needsLegacyEntityRepair) {
-                skipped++
-                return
-            }
-
-            val resolvedMime = when (format) {
-                NoteFormat.DOCUMENT -> NoteFormat.GOOGLE_DOC_MIME
-                NoteFormat.MARKDOWN -> NoteFormat.MARKDOWN_MIME
-                NoteFormat.PDF -> NoteFormat.PDF_MIME
-                NoteFormat.IMAGE, NoteFormat.LEGACY_TEXT -> rawMime
-            }
-            val bodyText = when (format) {
-                NoteFormat.PDF, NoteFormat.IMAGE -> {
-                    val existingMeta = matched?.fileMeta
-                    val meta = DriveFileMeta(
-                        fileSizeBytes = fileDto.size?.toLongOrNull() ?: existingMeta?.fileSizeBytes,
-                        modifiedEpochMillis = fileDto.modifiedTime?.let { GwsDateParsing.parseIsoDateTime(it) }
-                            ?: existingMeta?.modifiedEpochMillis,
-                        parentFolderId = fileDto.parents?.firstOrNull() ?: existingMeta?.parentFolderId,
-                        parentFolderName = existingMeta?.parentFolderName,
-                        thumbnailLink = fileDto.thumbnailLink ?: existingMeta?.thumbnailLink,
-                        isTrashedOrMissing = false
-                    )
-                    NoteFileMetaCodec.encode(meta)
-                }
-                NoteFormat.DOCUMENT, NoteFormat.MARKDOWN, NoteFormat.LEGACY_TEXT -> {
-                    resolveTextContent(fileDto, format, matched)
-                }
-            }
-
-            val displayTitle = if (format.isBinaryMedia) {
-                fileName
-            } else {
-                fileName.removeSuffix(".txt").removeSuffix(".md").ifBlank { fileName }
-            }
-            val deterministicId = when {
-                matched != null -> matched.id
-                format.isBinaryMedia -> DriveDomainLogic.buildDeterministicDriveNoteDocId(fileId)
-                else -> ""
-            }
-            val candidate = NoteItem(
-                id = deterministicId,
-                userId = userId,
-                title = displayTitle.take(200),
-                content = bodyText,
-                pinned = matched?.pinned ?: false,
-                colorKey = matched?.colorKey ?: "IVORY",
-                tags = matched?.tags ?: listOf("Drive"),
-                syncSource = SyncSource.GWS_DRIVE.wireValue,
-                gwsFileId = fileId,
-                gwsMimeType = resolvedMime,
-                gwsWebViewLink = fileDto.webViewLink
-            )
-
-            if (isNoteContentEqual(matched, candidate)) {
-                storedFingerprints[fileId] = fp
-                skipped++
-                return
-            }
-
-            val createWithExplicitId = matched == null && deterministicId.isNotBlank()
-            upserts += (candidate to createWithExplicitId)
-            storedFingerprints[fileId] = fp
-        }
-
-        if (activePageToken != null) {
-            try {
-                usedIncremental = true
-                var cursor: String? = activePageToken
-                var pages = 0
-                val latestByFileId = linkedMapOf<String, GwsDriveChangeDto>()
-                while (cursor != null && pages < 10) {
-                    val resp = fetchChangesPage(cursor)
-                    resp.changes.orEmpty().forEach { change ->
-                        val fid = change.fileId?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: change.file?.id?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: return@forEach
-                        latestByFileId[fid] = change
-                    }
-                    if (!resp.newStartPageToken.isNullOrBlank()) {
-                        nextPageTokenToSave = resp.newStartPageToken
-                    }
-                    cursor = resp.nextPageToken?.takeIf { it.isNotBlank() }
-                    pages++
-                }
-
-                for ((fileId, change) in latestByFileId) {
-                    val fileDto = change.file
-                    if (change.removed == true || fileDto?.trashed == true) {
-                        val matched = existingByFileId[fileId]
-                        if (matched != null && matched.id.isNotBlank()) {
-                            deleteIds += matched.id
-                            existingByFileId.remove(fileId)
-                        }
-                        storedFingerprints.remove(fileId)
-                    } else if (fileDto != null) {
-                        processActiveFile(fileDto)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (isSyncTokenInvalidError(e)) {
-                    syncStateStore.clearDrivePageToken(userId)
-                    activePageToken = null
-                    fellBackToFull = true
-                    usedIncremental = false
-                    upserts.clear()
-                    deleteIds.clear()
-                    skipped = 0
-                } else {
-                    throw e
-                }
-            }
-        }
-
-        if (activePageToken == null) {
-            // Capture startPageToken before listing baseline files so changes during baseline scan aren't missed
-            val baselineStartToken = fetchStartPageToken().takeIf { it.isNotBlank() }
-            val files = fetchInitialFiles()
-            for (fileDto in files) {
-                processActiveFile(fileDto)
-            }
-            nextPageTokenToSave = baselineStartToken
-        }
-
-        if (upserts.isNotEmpty() || deleteIds.isNotEmpty()) {
-            val commitRes = commitNotesBatch(upserts, deleteIds)
-            if (commitRes.isFailure) {
-                throw (commitRes.exceptionOrNull()
-                    ?: IllegalStateException("Googleドライブ差分の保存に失敗しました。"))
-            }
-        }
-
-        // Advance Drive pageToken & fingerprints ONLY after commit succeeds
-        syncStateStore.markCacheValid(userId)
-        if (!nextPageTokenToSave.isNullOrBlank()) {
-            syncStateStore.setDrivePageToken(userId, nextPageTokenToSave)
-        }
-        syncStateStore.setFingerprints(userId, fpKey, storedFingerprints)
-
-        return IncrementalSyncMetrics(
-            changedCount = upserts.size + deleteIds.size,
-            upsertedCount = upserts.size,
-            deletedCount = deleteIds.size,
-            skippedUnchangedCount = skipped,
-            usedIncremental = usedIncremental,
-            fellBackToFullSync = fellBackToFull
-        )
-    }
 }

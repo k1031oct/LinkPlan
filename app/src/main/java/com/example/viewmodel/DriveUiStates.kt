@@ -1,91 +1,59 @@
 package com.example.viewmodel
 
-import com.example.data.gws.LocalPickedFile
-import com.example.model.DriveFolderRef
-import com.example.model.DriveRemoteFile
+import com.example.model.DriveAccessState
+import com.example.model.DriveFolderTreeLogic
+import com.example.model.DriveScopedSearchLogic
 import com.example.model.NoteFilterCategory
+import com.example.model.NoteItem
+import com.example.model.NoteSearchScopeMode
+import com.example.model.RootFolderStatus
 import com.example.model.UnifiedNoteListItem
 import java.io.File
 
-data class DriveBrowseUiState(
-    val remoteFiles: List<DriveRemoteFile> = emptyList(),
-    val nextPageToken: String? = null,
-    val isLoading: Boolean = false,
-    val isLoadingMore: Boolean = false,
-    val searchQuery: String = "",
+enum class NotesSectionTab(val label: String) {
+    FOLDERS("LinkPlanフォルダ"),
+    IMPORTED("取り込んだ資料")
+}
+
+data class DriveWorkspaceUiState(
+    val rootStatus: RootFolderStatus = RootFolderStatus.NotConnected,
+    val sectionTab: NotesSectionTab = NotesSectionTab.FOLDERS,
+    val currentFolderId: String = "",
     val filterCategory: NoteFilterCategory = NoteFilterCategory.ALL,
-    val driveFullTextHitIds: Set<String> = emptySet(),
-    val errorMessage: String? = null
-)
-
-data class DriveFolderPickerUiState(
-    val breadcrumbs: List<DriveFolderRef> = listOf(DriveFolderRef.MY_DRIVE_ROOT),
-    val childFolders: List<DriveFolderRef> = emptyList(),
-    val sharedFolders: List<DriveFolderRef> = emptyList(),
     val searchQuery: String = "",
-    val searchResults: List<DriveFolderRef> = emptyList(),
-    val isLoading: Boolean = false,
-    val isCreatingFolder: Boolean = false,
-    val errorMessage: String? = null
+    val searchMode: NoteSearchScopeMode = NoteSearchScopeMode.FILENAME_ONLY,
+    val fullTextHitIds: Set<String> = emptySet(),
+    val isFullTextTruncated: Boolean = false,
+    val isRefreshingFolder: Boolean = false,
+    val isSearchingFullText: Boolean = false,
+    val isImportingFromPicker: Boolean = false,
+    val bannerMessage: String? = null
 ) {
-    val currentFolder: DriveFolderRef
-        get() = breadcrumbs.lastOrNull() ?: DriveFolderRef.MY_DRIVE_ROOT
+    val effectiveRootFolderId: String
+        get() = (rootStatus as? RootFolderStatus.Ready)?.rootFolderId.orEmpty()
 
-    val isSearching: Boolean
-        get() = searchQuery.isNotBlank()
+    val activeFolderId: String
+        get() = currentFolderId.takeIf { it.isNotBlank() } ?: effectiveRootFolderId
 }
 
-enum class UploadItemStatus {
-    PENDING,
-    DUPLICATE_CONFLICT,
-    UPLOADING,
-    SUCCEEDED,
-    FAILED
-}
-
-data class PendingUploadItem(
-    val picked: LocalPickedFile,
-    val editableName: String = picked.displayName,
-    val duplicateSuggestion: String? = null,
-    val allowSameNameConfirmed: Boolean = false,
-    val status: UploadItemStatus = UploadItemStatus.PENDING,
-    val errorMessage: String? = null,
-    val uploadedDriveFileId: String? = null
+data class FolderMoveDialogState(
+    val targetNote: NoteItem,
+    val selectedParentId: String,
+    val isMoving: Boolean = false,
+    val errorMessage: String? = null
 )
 
-data class DriveUploadUiState(
-    val items: List<PendingUploadItem> = emptyList(),
-    val destinationFolder: DriveFolderRef = DriveFolderRef.MY_DRIVE_ROOT,
-    val isUploading: Boolean = false,
-    val needsFolderReselect: Boolean = false,
-    val folderErrorMessage: String? = null,
-    val summaryMessage: String? = null,
-    val allFinishedSuccessfully: Boolean = false
-) {
-    val hasItems: Boolean
-        get() = items.isNotEmpty()
-
-    val hasPendingOrFailed: Boolean
-        get() = items.any {
-            it.status == UploadItemStatus.PENDING ||
-                it.status == UploadItemStatus.FAILED ||
-                it.status == UploadItemStatus.DUPLICATE_CONFLICT
-        }
-
-    val hasDuplicateConflict: Boolean
-        get() = items.any { it.status == UploadItemStatus.DUPLICATE_CONFLICT }
-
-    val succeededCount: Int
-        get() = items.count { it.status == UploadItemStatus.SUCCEEDED }
-
-    val failedCount: Int
-        get() = items.count { it.status == UploadItemStatus.FAILED }
-}
+data class RootRecoveryBoardState(
+    val activeStepIndex: Int = 0,
+    val isWorking: Boolean = false,
+    val errorMessage: String? = null
+)
 
 data class MediaPreviewUiState(
     val item: UnifiedNoteListItem,
     val isLoading: Boolean = true,
     val cachedFile: File? = null,
     val errorMessage: String? = null,
-    val isBrokenOrMissing: Boolean = false
+    val isBrokenOrMissing: Boolean = false,
+    val accessState: DriveAccessState = DriveAccessState.OK
 )

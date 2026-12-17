@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +47,7 @@ import com.example.model.EntityType
 import com.example.model.GwsSyncState
 import com.example.model.LinkedItemSummary
 import com.example.ui.theme.LocalLinkPlanColors
+import kotlin.math.abs
 
 @Composable
 fun flatTextFieldColors(
@@ -421,3 +425,48 @@ fun EmptyStateCard(
         )
     }
 }
+
+fun Modifier.horizontalSwipeAction(
+    key1: Any?,
+    key2: Any? = Unit,
+    thresholdPx: Float,
+    onSwipeLeft: () -> Unit,
+    onSwipeRight: () -> Unit
+): Modifier = this.pointerInput(key1, key2, thresholdPx) {
+    val touchSlop = viewConfiguration.touchSlop
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var totalDx = 0f
+        var totalDy = 0f
+        var lastX = down.position.x
+        var lastY = down.position.y
+
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+
+            val dx = change.position.x - lastX
+            val dy = change.position.y - lastY
+            totalDx += dx
+            totalDy += dy
+            lastX = change.position.x
+            lastY = change.position.y
+
+            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
+                break
+            }
+
+            if (abs(totalDx) >= thresholdPx && abs(totalDx) > abs(totalDy) * 1.45f) {
+                change.consume()
+                if (totalDx < 0f) {
+                    onSwipeLeft()
+                } else {
+                    onSwipeRight()
+                }
+                break
+            }
+        }
+    }
+}
+

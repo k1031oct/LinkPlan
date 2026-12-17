@@ -710,21 +710,6 @@ fun MapScreen(
                     modifier = Modifier.testTag("map_style_toggle_chip")
                 )
             }
-
-            if (!hasValidMapsApiKey) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.95f), RectangleShape)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = "Googleマップを表示するには、AI Studio の Secrets パネルに MAPS_API_KEY を設定して再ビルドしてください（現在は代替マップを表示中）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-            }
         }
 
         // 3. Right-side Sharp Square Zoom & GPS Controls (no circles / no borders)
