@@ -1,8 +1,6 @@
 package com.example
 
 import com.example.data.gws.GwsDiffEngine
-import com.example.data.gws.GwsDriveChangesResponse
-import com.example.data.gws.GwsDriveFileDto
 import com.example.data.gws.InMemoryGwsSyncStateStore
 import com.example.model.CalendarDisplayCache
 import com.example.model.DocBlockType
@@ -703,61 +701,25 @@ class HomeTimelineAndHtmlEntityTest {
     }
 
     @Test
-    fun driveIncrementalSync_reFetchesUnchangedFingerprintDocWhenLegacyNumericEntityArtifactsPresent() = runBlocking {
-        val store = InMemoryGwsSyncStateStore()
-        val userId = "test_user"
-        store.setDrivePageToken(userId, "tok_1")
-        val existingDoc = NoteItem(
-            id = "doc_1",
-            userId = userId,
+    fun driveHtmlLiveRead_decodesNumericEntities_whileV2MetadataEnvelopeRemainsUntouched() {
+        val parsed = DocumentHtmlCodec.fromDriveHtml("<p>&#12473;&#12465;</p>")
+        assertEquals("<p>スケ</p>", DocumentHtmlCodec.toHtml(parsed))
+
+        val v2Envelope = com.example.model.DriveMetaCodec.encode(
+            com.example.model.DriveEntryMetaV2(
+                kind = com.example.model.DriveEntryKind.MANAGED_FILE,
+                parentFolderId = "fld_root"
+            )
+        )
+        val v2DocNote = NoteItem(
+            id = "drv_v2_doc",
+            userId = "test_user",
             title = "Doc",
-            content = "<p>&amp;#12473;&amp;#12465;</p>",
+            content = v2Envelope,
             syncSource = SyncSource.GWS_DRIVE.wireValue,
             gwsFileId = "f_doc",
             gwsMimeType = NoteFormat.GOOGLE_DOC_MIME
         )
-        val sameFp = "2026-12-16T01:00:00Z|0|Doc|${NoteFormat.GOOGLE_DOC_MIME}|"
-        store.setFingerprints(userId, "drive", mapOf("f_doc" to sameFp))
-
-        var downloadCalls = 0
-        val saved = mutableListOf<NoteItem>()
-        val metrics = GwsDiffEngine.syncDriveIncremental(
-            userId = userId,
-            existingNotes = listOf(existingDoc),
-            syncStateStore = store,
-            fetchStartPageToken = { "tok_2" },
-            fetchChangesPage = {
-                GwsDriveChangesResponse(
-                    changes = listOf(
-                        com.example.data.gws.GwsDriveChangeDto(
-                            fileId = "f_doc",
-                            removed = false,
-                            file = GwsDriveFileDto(
-                                id = "f_doc",
-                                name = "Doc",
-                                mimeType = NoteFormat.GOOGLE_DOC_MIME,
-                                modifiedTime = "2026-12-16T01:00:00Z",
-                                size = "0"
-                            )
-                        )
-                    ),
-                    newStartPageToken = "tok_2"
-                )
-            },
-            fetchInitialFiles = { emptyList() },
-            resolveTextContent = { _, _, _ ->
-                downloadCalls++
-                val parsed = DocumentHtmlCodec.fromDriveHtml("<p>&#12473;&#12465;</p>")
-                DocumentHtmlCodec.toHtml(parsed)
-            },
-            commitNotesBatch = { upserts, _ ->
-                saved += upserts.map { it.first }
-                Result.success(upserts.size)
-            }
-        )
-
-        assertEquals(1, downloadCalls)
-        assertEquals(1, metrics.upsertedCount)
-        assertEquals("<p>スケ</p>", saved.single().content)
+        assertEquals(v2Envelope, HtmlEntityDecoder.normalizeDriveNoteOnRead(v2DocNote).content)
     }
 }

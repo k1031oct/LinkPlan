@@ -3,9 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import com.example.ui.components.horizontalSwipeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -177,56 +176,6 @@ fun rememberResolvedCalendarPalette(
 
 private val HOUR_LABELS: List<String> = List(24) { hour ->
     String.format(Locale.US, "%02d", hour)
-}
-
-/**
- * Detects a deliberate horizontal swipe without interfering with vertical scrolling or taps.
- * Immediately exits the pointer loop once vertical drag exceeds touch slop so vertical scroll
- * frames pay zero pointer-processing overhead.
- */
-internal fun Modifier.horizontalSwipeAction(
-    key1: Any?,
-    key2: Any? = Unit,
-    thresholdPx: Float,
-    onSwipeLeft: () -> Unit,
-    onSwipeRight: () -> Unit
-): Modifier = this.pointerInput(key1, key2, thresholdPx) {
-    val touchSlop = viewConfiguration.touchSlop
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        var totalDx = 0f
-        var totalDy = 0f
-        var lastX = down.position.x
-        var lastY = down.position.y
-
-        while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) break
-
-            val dx = change.position.x - lastX
-            val dy = change.position.y - lastY
-            totalDx += dx
-            totalDy += dy
-            lastX = change.position.x
-            lastY = change.position.y
-
-            // Bail out immediately when gesture is predominantly vertical so scroll stays 60fps
-            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
-                break
-            }
-
-            if (abs(totalDx) >= thresholdPx && abs(totalDx) > abs(totalDy) * 1.45f) {
-                change.consume()
-                if (totalDx < 0f) {
-                    onSwipeLeft()
-                } else {
-                    onSwipeRight()
-                }
-                break
-            }
-        }
-    }
 }
 
 /**

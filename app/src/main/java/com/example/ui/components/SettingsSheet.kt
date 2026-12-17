@@ -53,10 +53,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.AppThemeId
 import com.example.model.CalendarViewMode
-import com.example.model.DriveFolderRef
 import com.example.model.GwsCalendarInfo
 import com.example.model.GwsSyncState
 import com.example.model.HolidayCountry
+import com.example.model.RootFolderStatus
 import com.example.model.ThemeMode
 import com.example.model.WeekStartDay
 import com.example.ui.theme.LocalIsDarkTheme
@@ -92,8 +92,8 @@ fun SettingsSheet(
     syncState: GwsSyncState,
     onConnectGws: () -> Unit,
     onSyncNow: () -> Unit,
-    defaultDriveFolder: DriveFolderRef,
-    onChangeDefaultDriveFolder: () -> Unit,
+    rootFolderStatus: RootFolderStatus,
+    onVerifyRootFolder: () -> Unit,
     userEmail: String?,
     appVersionName: String,
     onSignOut: () -> Unit,
@@ -378,14 +378,13 @@ fun SettingsSheet(
                         )
                     }
 
-                    if (syncState.calendarCount > 0 || syncState.tasksCount > 0 || syncState.driveNotesCount > 0) {
+                    if (syncState.calendarCount > 0 || syncState.tasksCount > 0) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SyncCountTile("予定", syncState.calendarCount, colors.calendarAccent, Modifier.weight(1f))
                             SyncCountTile("タスク", syncState.tasksCount, colors.taskAccent, Modifier.weight(1f))
-                            SyncCountTile("Drive", syncState.driveNotesCount, colors.noteAccent, Modifier.weight(1f))
                         }
                     }
 
@@ -644,9 +643,9 @@ fun SettingsSheet(
                 }
             }
 
-            // 5. Default Google Drive destination folder
+            // 5. Google Drive LinkPlan folder state (drive.file scoped)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SettingsSectionHeader(title = "Google ドライブ既定保存先")
+                SettingsSectionHeader(title = "Google ドライブ (LinkPlanフォルダ)")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -657,34 +656,48 @@ fun SettingsSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Folder,
-                        contentDescription = "既定フォルダ",
+                        contentDescription = "LinkPlanフォルダ",
                         tint = colors.noteAccent,
                         modifier = Modifier.size(20.dp)
                     )
-                    Text(
-                        text = defaultDriveFolder.pathDisplay,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = when (rootFolderStatus) {
+                                is RootFolderStatus.Ready -> "${rootFolderStatus.rootName} 準備完了"
+                                is RootFolderStatus.Checking -> "フォルダを確認中…"
+                                is RootFolderStatus.MissingNeedsRecovery -> "ルートフォルダが見つかりません（メモ画面から復旧可）"
+                                is RootFolderStatus.AuthExpired -> rootFolderStatus.message
+                                is RootFolderStatus.OfflineOrError -> rootFolderStatus.message
+                                RootFolderStatus.NotConnected -> "Google Workspace連携後に自動作成されます"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "LinkPlan作成フォルダとPickerで選んだ資料のみにアクセスします",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Surface(
-                        onClick = onChangeDefaultDriveFolder,
+                        onClick = onVerifyRootFolder,
+                        enabled = syncState.connected && rootFolderStatus !is RootFolderStatus.Checking,
                         shape = RectangleShape,
                         color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .height(40.dp)
-                            .testTag("settings_change_drive_folder_button")
+                            .testTag("settings_verify_drive_root_button")
                     ) {
                         Box(
                             modifier = Modifier.padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "変更",
+                                text = "確認",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (syncState.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

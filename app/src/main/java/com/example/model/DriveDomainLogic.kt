@@ -121,19 +121,6 @@ object DriveDomainLogic {
         "image/avif"
     )
 
-    val SUPPORTED_QUERY_MIMES: List<String> = listOf(
-        NoteFormat.GOOGLE_DOC_MIME,
-        NoteFormat.MARKDOWN_MIME,
-        NoteFormat.PLAIN_TEXT_MIME,
-        NoteFormat.PDF_MIME,
-        "image/jpeg",
-        "image/png",
-        "image/webp",
-        "image/gif",
-        "image/heic",
-        "image/heif"
-    )
-
     fun isSupportedImageMime(mimeType: String?, fileName: String? = null): Boolean {
         val m = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
         if (m in SUPPORTED_IMAGE_MIMES) return true
@@ -154,16 +141,8 @@ object DriveDomainLogic {
         if (trashed) return false
         val m = mimeType?.trim()?.lowercase(Locale.US).orEmpty()
         if (m == NoteFormat.GOOGLE_FOLDER_MIME) return false
-        if (m == NoteFormat.GOOGLE_DOC_MIME) return true
-        if (m == NoteFormat.MARKDOWN_MIME || m == "text/x-markdown") return true
-        if (m == NoteFormat.PLAIN_TEXT_MIME) return true
-        if (isPdfMime(m, fileName)) return true
-        if (isSupportedImageMime(m, fileName)) return true
-        val name = fileName?.trim()?.lowercase(Locale.US).orEmpty()
-        if (name.endsWith(".md") && (m.isEmpty() || m == "application/octet-stream" || m.startsWith("text/"))) {
-            return true
-        }
-        return false
+        // In Phase 2 drive.file mode, generic non-folder files can also be stored/attached as FILE.
+        return m.isNotEmpty() || !fileName.isNullOrBlank()
     }
 
     /**
@@ -176,68 +155,17 @@ object DriveDomainLogic {
             .trim()
     }
 
-    /**
-     * Builds a Drive API v3 query that includes only supported note/document/markdown/PDF/image
-     * files, strictly excluding folders and trashed items, with optional category filter and
-     * combined filename + fullText search.
-     */
-    fun buildSupportedFilesQuery(
-        searchQuery: String? = null,
-        filterCategory: NoteFilterCategory = NoteFilterCategory.ALL
-    ): String {
-        val mimeClause = when (filterCategory) {
-            NoteFilterCategory.ALL -> {
-                val clauses = SUPPORTED_QUERY_MIMES.map { "mimeType='$it'" } +
-                    "name contains '.md'"
-                "(${clauses.joinToString(" or ")})"
-            }
-            NoteFilterCategory.DOCUMENT -> {
-                "(mimeType='${NoteFormat.GOOGLE_DOC_MIME}' or mimeType='${NoteFormat.PLAIN_TEXT_MIME}')"
-            }
-            NoteFilterCategory.MARKDOWN -> {
-                "(mimeType='${NoteFormat.MARKDOWN_MIME}' or mimeType='text/x-markdown' or name contains '.md')"
-            }
-            NoteFilterCategory.PDF -> {
-                "mimeType='${NoteFormat.PDF_MIME}'"
-            }
-            NoteFilterCategory.IMAGE -> {
-                val imgClauses = listOf(
-                    "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"
-                ).map { "mimeType='$it'" }
-                "(${imgClauses.joinToString(" or ")})"
-            }
-        }
+    fun buildRootFolderDiscoveryQuery(): String =
+        "appProperties has { key='${DriveFolderTreeLogic.APP_PROP_ROLE}' and value='${DriveFolderTreeLogic.ROLE_ROOT}' } " +
+            "and mimeType='${NoteFormat.GOOGLE_FOLDER_MIME}' and trashed=false"
 
-        val parts = mutableListOf(
-            "trashed=false",
-            "mimeType!='${NoteFormat.GOOGLE_FOLDER_MIME}'",
-            mimeClause
-        )
-
-        val trimmedSearch = searchQuery?.trim().orEmpty()
-        if (trimmedSearch.isNotEmpty()) {
-            val escaped = escapeDriveQueryValue(trimmedSearch)
-            parts += "(name contains '$escaped' or fullText contains '$escaped')"
-        }
-
-        return parts.joinToString(" and ")
+    fun buildFolderChildrenQuery(folderId: String): String {
+        val safeParent = escapeDriveQueryValue(folderId)
+        return "'$safeParent' in parents and trashed=false"
     }
-
-    fun buildFolderChildrenQuery(parentFolderId: String): String {
-        val safeParent = escapeDriveQueryValue(parentFolderId.ifBlank { "root" })
-        return "'$safeParent' in parents and mimeType='${NoteFormat.GOOGLE_FOLDER_MIME}' and trashed=false"
-    }
-
-    fun buildFolderSearchQuery(query: String): String {
-        val escaped = escapeDriveQueryValue(query)
-        return "mimeType='${NoteFormat.GOOGLE_FOLDER_MIME}' and name contains '$escaped' and trashed=false"
-    }
-
-    fun buildSharedFoldersQuery(): String =
-        "sharedWithMe=true and mimeType='${NoteFormat.GOOGLE_FOLDER_MIME}' and trashed=false"
 
     fun buildDuplicateNameCheckQuery(parentFolderId: String, fileName: String): String {
-        val safeParent = escapeDriveQueryValue(parentFolderId.ifBlank { "root" })
+        val safeParent = escapeDriveQueryValue(parentFolderId)
         val safeName = escapeDriveQueryValue(fileName)
         return "'$safeParent' in parents and name='$safeName' and trashed=false"
     }
@@ -248,8 +176,17 @@ object DriveDomainLogic {
     }
 
     /**
+     * Builds a `fullText` query for `drive.file` Pro-mode content search.
+     * Under `drive.file`, Drive API returns ONLY files created by LinkPlan or chosen via Picker,
+     * and the caller further intersects against LinkPlan's known active `v2` file IDs.
+     */
+    fun buildScopedFullTextSearchQuery(searchQuery: String): String {
+        val escaped = escapeDriveQueryValue(searchQuery)
+        return "trashed=false and mimeType!='${NoteFormat.GOOGLE_FOLDER_MIME}' and fullText contains '$escaped'"
+    }
+
+    /**
      * Generates a non-colliding filename when a duplicate exists in the destination Drive folder.
-     * Example: "photo.jpg" -> "photo (2).jpg"; if "photo (2).jpg" also exists -> "photo (3).jpg".
      */
     fun suggestUniqueFileName(desiredName: String, existingNames: Collection<String>): String {
         val cleanDesired = desiredName.trim().ifEmpty { "untitled" }
@@ -272,8 +209,7 @@ object DriveDomainLogic {
 
     /**
      * Deterministic Firestore-rule-safe document ID (`^[a-zA-Z0-9_-]+$`, <= 128 chars) for
-     * referencing a Google Drive file as a LinkPlan NoteItem without creating duplicates when
-     * the same Drive file is attached to multiple events, tasks, or places.
+     * referencing a Google Drive file/folder as a LinkPlan NoteItem without creating duplicates.
      */
     fun buildDeterministicDriveNoteDocId(gwsFileId: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -283,114 +219,35 @@ object DriveDomainLogic {
         return "drv_$digest"
     }
 
-    /**
-     * Merges Firestore-backed [notes] with paged/searched [remoteDriveFiles], deduplicating
-     * strictly by `gwsFileId` so no file is ever displayed twice, and filters by [filterCategory]
-     * and [searchQuery].
-     */
-    fun mergeAndFilterNotesAndDriveFiles(
-        notes: List<NoteItem>,
-        remoteDriveFiles: List<DriveRemoteFile>,
-        filterCategory: NoteFilterCategory,
-        searchQuery: String,
-        driveFullTextHitIds: Set<String> = emptySet()
-    ): List<UnifiedNoteListItem> {
-        val remoteById = remoteDriveFiles
-            .filter { isSupportedNoteOrMediaFile(it.mimeType, it.name, it.trashed) }
-            .associateBy { it.id }
-
-        val seenFileIds = HashSet<String>()
-        val merged = ArrayList<UnifiedNoteListItem>(notes.size + remoteById.size)
-
-        for (note in notes) {
-            val fileId = note.gwsFileId?.takeIf { it.isNotBlank() }
-            if (fileId != null && !seenFileIds.add(fileId)) {
-                // Skip duplicate NoteItem pointing to the same Drive file
-                continue
-            }
-            val remote = fileId?.let { remoteById[it] }
-            val meta = note.fileMeta
-            val format = note.noteFormat
-            val updatedMs = remote?.modifiedEpochMillis
-                ?: meta?.modifiedEpochMillis
-                ?: (note.updatedAt ?: note.createdAt)?.toDate()?.time
-                ?: 0L
-
-            merged += UnifiedNoteListItem(
-                stableKey = "note_${note.id}",
-                noteItem = note,
-                gwsFileId = fileId,
-                title = note.title,
-                format = format,
-                mimeType = remote?.mimeType ?: note.gwsMimeType ?: format.mimeType,
-                previewText = note.plainPreviewText(200),
-                webViewLink = remote?.webViewLink ?: note.gwsWebViewLink,
-                thumbnailLink = remote?.thumbnailLink ?: meta?.thumbnailLink,
-                fileSizeBytes = remote?.sizeBytes ?: meta?.fileSizeBytes,
-                updatedEpochMillis = updatedMs,
-                pinned = note.pinned,
-                colorKey = note.colorKey,
-                tags = note.tags,
-                syncedWithGws = note.isSyncedWithGws || fileId != null,
-                parentFolderId = remote?.parentIds?.firstOrNull() ?: meta?.parentFolderId,
-                parentFolderName = meta?.parentFolderName
-            )
-        }
-
-        for (remote in remoteById.values) {
-            if (!seenFileIds.add(remote.id)) continue
-            val format = remote.format
-            val sizeLabel = formatFileSize(remote.sizeBytes)
-            val preview = listOfNotNull(
-                when (format) {
-                    NoteFormat.PDF -> "PDFファイル"
-                    NoteFormat.IMAGE -> "画像ファイル"
-                    NoteFormat.DOCUMENT -> "Googleドキュメント"
-                    NoteFormat.MARKDOWN -> "Markdownファイル"
-                    NoteFormat.LEGACY_TEXT -> "テキストファイル"
-                },
-                sizeLabel
-            ).joinToString("・")
-
-            merged += UnifiedNoteListItem(
-                stableKey = "drive_${remote.id}",
-                noteItem = null,
-                gwsFileId = remote.id,
-                title = remote.name,
-                format = format,
-                mimeType = remote.mimeType,
-                previewText = preview,
-                webViewLink = remote.webViewLink,
-                thumbnailLink = remote.thumbnailLink,
-                fileSizeBytes = remote.sizeBytes,
-                updatedEpochMillis = remote.modifiedEpochMillis ?: 0L,
-                pinned = false,
-                colorKey = "IVORY",
-                tags = listOf("Drive"),
-                syncedWithGws = true,
-                parentFolderId = remote.parentIds.firstOrNull(),
-                parentFolderName = null
-            )
-        }
-
-        val q = searchQuery.trim().lowercase(Locale.ROOT)
-        return merged
-            .filter { item ->
-                if (!filterCategory.matches(item.format)) return@filter false
-                if (q.isEmpty()) return@filter true
-                val matchesLocal = item.title.lowercase(Locale.ROOT).contains(q) ||
-                    item.previewText.lowercase(Locale.ROOT).contains(q) ||
-                    item.tags.any { it.lowercase(Locale.ROOT).contains(q) } ||
-                    (item.noteItem != null && !item.noteItem.isBinaryMedia &&
-                        item.noteItem.plainPreviewText(500).lowercase(Locale.ROOT).contains(q))
-                val matchesDriveFullText = item.gwsFileId != null && item.gwsFileId in driveFullTextHitIds
-                matchesLocal || matchesDriveFullText
-            }
-            .sortedWith(
-                compareByDescending<UnifiedNoteListItem> { it.pinned }
-                    .thenByDescending { it.updatedEpochMillis }
-                    .thenBy { it.title.lowercase(Locale.ROOT) }
-            )
+    fun noteToUnified(
+        note: NoteItem,
+        locationLabel: String? = null
+    ): UnifiedNoteListItem {
+        val v2 = note.v2Meta
+        val legacyMeta = note.fileMeta
+        val updatedMs = v2?.modifiedEpochMillis
+            ?: legacyMeta?.modifiedEpochMillis
+            ?: (note.updatedAt ?: note.createdAt)?.toDate()?.time
+            ?: 0L
+        return UnifiedNoteListItem(
+            stableKey = "note_${note.id}",
+            noteItem = note,
+            gwsFileId = note.gwsFileId,
+            title = note.title,
+            format = note.noteFormat,
+            mimeType = note.gwsMimeType ?: note.noteFormat.mimeType,
+            previewText = note.plainPreviewText(120),
+            webViewLink = note.gwsWebViewLink,
+            thumbnailLink = v2?.thumbnailLink ?: legacyMeta?.thumbnailLink,
+            fileSizeBytes = v2?.fileSizeBytes ?: legacyMeta?.fileSizeBytes,
+            updatedEpochMillis = updatedMs,
+            pinned = note.pinned,
+            colorKey = note.colorKey,
+            tags = note.tags,
+            syncedWithGws = note.isSyncedWithGws || !note.gwsFileId.isNullOrBlank(),
+            parentFolderId = v2?.parentFolderId ?: legacyMeta?.parentFolderId,
+            parentFolderName = locationLabel ?: legacyMeta?.parentFolderName
+        )
     }
 
     fun formatFileSize(bytes: Long?): String? {

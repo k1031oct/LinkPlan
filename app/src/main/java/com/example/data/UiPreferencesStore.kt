@@ -339,7 +339,7 @@ interface DriveFolderPreferencesStore {
 }
 
 object NoOpDriveFolderPreferencesStore : DriveFolderPreferencesStore {
-    override fun getDefaultFolder(userId: String): DriveFolderRef = DriveFolderRef.MY_DRIVE_ROOT
+    override fun getDefaultFolder(userId: String): DriveFolderRef = DriveFolderRef.LINKPLAN_ROOT
     override fun setDefaultFolder(userId: String, folder: DriveFolderRef) = Unit
 }
 
@@ -349,13 +349,12 @@ class SharedPrefsDriveFolderPreferencesStore(context: Context) : DriveFolderPref
     override fun getDefaultFolder(userId: String): DriveFolderRef {
         val prefix = prefixFor(userId)
         val id = prefs.getString("${prefix}_id", null)?.takeIf { it.isNotBlank() }
-            ?: return DriveFolderRef.MY_DRIVE_ROOT
+            ?: return DriveFolderRef.LINKPLAN_ROOT
         val name = prefs.getString("${prefix}_name", null)?.takeIf { it.isNotBlank() }
-            ?: "マイドライブ"
+            ?: "LinkPlan"
         val path = prefs.getString("${prefix}_path", null)?.takeIf { it.isNotBlank() }
             ?: name
-        val isShared = prefs.getBoolean("${prefix}_shared", false)
-        return DriveFolderRef(id = id, name = name, pathDisplay = path, isShared = isShared)
+        return DriveFolderRef(id = id, name = name, pathDisplay = path)
     }
 
     override fun setDefaultFolder(userId: String, folder: DriveFolderRef) {
@@ -364,7 +363,6 @@ class SharedPrefsDriveFolderPreferencesStore(context: Context) : DriveFolderPref
             .putString("${prefix}_id", folder.id)
             .putString("${prefix}_name", folder.name)
             .putString("${prefix}_path", folder.pathDisplay)
-            .putBoolean("${prefix}_shared", folder.isShared)
             .apply()
     }
 

@@ -1,14 +1,19 @@
 package com.example
 
+import com.example.model.DriveAccessState
 import com.example.model.DriveDomainLogic
+import com.example.model.DriveEntryKind
+import com.example.model.DriveEntryMetaV2
 import com.example.model.DriveFileMeta
-import com.example.model.DriveRemoteFile
+import com.example.model.DriveMetaCodec
 import com.example.model.EntityLink
 import com.example.model.EntityType
 import com.example.model.NoteFileMetaCodec
 import com.example.model.NoteFilterCategory
 import com.example.model.NoteFormat
 import com.example.model.NoteItem
+import com.example.model.NoteSearchScopeMode
+import com.example.model.DriveScopedSearchLogic
 import com.example.model.SavedPlace
 import com.example.model.ScheduleEvent
 import com.example.model.SyncSource
@@ -25,39 +30,36 @@ import org.junit.Test
 class DriveMediaDomainLogicTest {
 
     @Test
-    fun supportedFileClassification_includesDocsMdPdfImagesAndExcludesFoldersTrashAndUnsupported() {
+    fun supportedFileClassification_includesDocsMdPdfImagesAndGenericFiles_andExcludesFoldersAndTrash() {
         assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile(NoteFormat.GOOGLE_DOC_MIME, "議事録"))
         assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile(NoteFormat.MARKDOWN_MIME, "spec.md"))
         assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile(NoteFormat.PLAIN_TEXT_MIME, "memo.txt"))
         assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile(NoteFormat.PDF_MIME, "contract.pdf"))
         assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("image/jpeg", "IMG_001.jpg"))
         assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("image/png", "diagram.png"))
-        assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("image/webp", "scan.webp"))
-        assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("image/gif", "anim.gif"))
-        assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("image/heic", "photo.heic"))
-        assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("image/heif", "photo.heif"))
+        assertTrue(DriveDomainLogic.isSupportedNoteOrMediaFile("application/zip", "archive.zip"))
+        assertEquals(NoteFormat.FILE, NoteFormat.fromMimeType("application/zip", "archive.zip"))
 
-        // Folders, trashed items, and unsupported formats MUST be excluded
         assertFalse(DriveDomainLogic.isSupportedNoteOrMediaFile(NoteFormat.GOOGLE_FOLDER_MIME, "Work"))
         assertFalse(DriveDomainLogic.isSupportedNoteOrMediaFile(NoteFormat.PDF_MIME, "old.pdf", trashed = true))
-        assertFalse(DriveDomainLogic.isSupportedNoteOrMediaFile("application/zip", "archive.zip"))
-        assertFalse(DriveDomainLogic.isSupportedNoteOrMediaFile("video/mp4", "clip.mp4"))
-        assertFalse(DriveDomainLogic.isSupportedNoteOrMediaFile("application/vnd.google-apps.spreadsheet", "budget"))
     }
 
     @Test
-    fun driveQueryBuilder_escapesQuotesAndBackslashesAndUsesFullTextSearch() {
+    fun driveQueryBuilder_escapesQuotesAndBackslashes_andBuildsScopedQueries() {
         val escaped = DriveDomainLogic.escapeDriveQueryValue("O'Reilly \\ Q&A")
         assertEquals("O\\'Reilly \\\\ Q&A", escaped)
 
-        val query = DriveDomainLogic.buildSupportedFilesQuery(
-            searchQuery = "John's PDF",
-            filterCategory = NoteFilterCategory.PDF
-        )
-        assertTrue(query.contains("trashed=false"))
-        assertTrue(query.contains("mimeType!='${NoteFormat.GOOGLE_FOLDER_MIME}'"))
-        assertTrue(query.contains("mimeType='application/pdf'"))
-        assertTrue(query.contains("(name contains 'John\\'s PDF' or fullText contains 'John\\'s PDF')"))
+        val rootQuery = DriveDomainLogic.buildRootFolderDiscoveryQuery()
+        assertTrue(rootQuery.contains("linkplanRole"))
+        assertTrue(rootQuery.contains("trashed=false"))
+
+        val childrenQuery = DriveDomainLogic.buildFolderChildrenQuery("fld'1")
+        assertEquals("'fld\\'1' in parents and trashed=false", childrenQuery)
+
+        val fullTextQuery = DriveDomainLogic.buildScopedFullTextSearchQuery("John's PDF")
+        assertTrue(fullTextQuery.contains("trashed=false"))
+        assertTrue(fullTextQuery.contains("mimeType!='${NoteFormat.GOOGLE_FOLDER_MIME}'"))
+        assertTrue(fullTextQuery.contains("fullText contains 'John\\'s PDF'"))
 
         val dupQuery = DriveDomainLogic.buildDuplicateNameCheckQuery("folder_1", "doc'1.pdf")
         assertEquals("'folder_1' in parents and name='doc\\'1.pdf' and trashed=false", dupQuery)
@@ -67,118 +69,86 @@ class DriveMediaDomainLogicTest {
     }
 
     @Test
-    fun mergeAndFilter_deduplicatesByGwsFileIdAndSupportsCategoryAndFullTextHits() {
+    fun scopedSearchAndConversion_handlesCategoriesAndFullTextHitsSafely() {
+        val managedMeta = DriveMetaCodec.encode(
+            DriveEntryMetaV2(
+                kind = DriveEntryKind.MANAGED_FILE,
+                parentFolderId = "fld_root",
+                fileSizeBytes = 204800L,
+                thumbnailLink = "https://example.test/thumb.png"
+            )
+        )
+        val importedMeta = DriveMetaCodec.encode(
+            DriveEntryMetaV2(kind = DriveEntryKind.IMPORTED_FILE, fileSizeBytes = 512_000L)
+        )
         val syncedPdfNote = NoteItem(
             id = "drv_pdf1",
             title = "仕様書.pdf",
-            content = NoteFileMetaCodec.encode(DriveFileMeta(fileSizeBytes = 1024L)),
+            content = managedMeta,
             pinned = true,
             syncSource = SyncSource.GWS_DRIVE.wireValue,
             gwsFileId = "file_pdf_1",
             gwsMimeType = NoteFormat.PDF_MIME
         )
-        val localDocNote = NoteItem(
-            id = "note_doc_1",
+        val docNote = NoteItem(
+            id = "drv_doc1",
             title = "会議メモ",
-            content = "<p>議事録本文</p>",
+            content = managedMeta,
+            syncSource = SyncSource.GWS_DRIVE.wireValue,
+            gwsFileId = "file_doc_1",
             gwsMimeType = NoteFormat.GOOGLE_DOC_MIME
         )
-        val localMdNote = NoteItem(
-            id = "note_md_1",
+        val mdNote = NoteItem(
+            id = "drv_md1",
             title = "設計.md",
-            content = "# 見出し",
+            content = managedMeta,
+            syncSource = SyncSource.GWS_DRIVE.wireValue,
+            gwsFileId = "file_md_1",
             gwsMimeType = NoteFormat.MARKDOWN_MIME
         )
-        val remoteFiles = listOf(
-            // Duplicate of syncedPdfNote (same gwsFileId) with richer metadata from Drive
-            DriveRemoteFile(
-                id = "file_pdf_1",
-                name = "仕様書.pdf",
-                mimeType = NoteFormat.PDF_MIME,
-                thumbnailLink = "https://example.test/thumb.png",
-                sizeBytes = 204800L,
-                modifiedEpochMillis = 1_700_000_000_000L
-            ),
-            // Drive-only image
-            DriveRemoteFile(
-                id = "file_img_1",
-                name = "whiteboard.jpg",
-                mimeType = "image/jpeg",
-                thumbnailLink = "https://example.test/wb.jpg",
-                sizeBytes = 512_000L,
-                modifiedEpochMillis = 1_700_000_500_000L
-            ),
-            // Folder and trashed PDF that MUST be excluded
-            DriveRemoteFile(
-                id = "folder_99",
-                name = "Project Folder",
-                mimeType = NoteFormat.GOOGLE_FOLDER_MIME
-            ),
-            DriveRemoteFile(
-                id = "trashed_pdf",
-                name = "deleted.pdf",
-                mimeType = NoteFormat.PDF_MIME,
-                trashed = true
-            )
+        val importedImg = NoteItem(
+            id = "drv_img1",
+            title = "whiteboard.jpg",
+            content = importedMeta,
+            syncSource = SyncSource.GWS_DRIVE.wireValue,
+            gwsFileId = "file_img_1",
+            gwsMimeType = "image/jpeg"
         )
+        val notes = listOf(syncedPdfNote, docNote, mdNote, importedImg)
 
-        val allItems = DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            notes = listOf(syncedPdfNote, localDocNote, localMdNote),
-            remoteDriveFiles = remoteFiles,
+        val allItems = DriveScopedSearchLogic.searchKnownItems(
+            allNotes = notes,
+            query = "",
             filterCategory = NoteFilterCategory.ALL,
-            searchQuery = ""
+            mode = NoteSearchScopeMode.FILENAME_ONLY
         )
-        // 3 notes + 1 unique Drive image = 4 items (no duplicate PDF, no folder, no trashed)
         assertEquals(4, allItems.size)
-        val pdfItem = allItems.first { it.gwsFileId == "file_pdf_1" }
-        assertTrue(pdfItem.pinned)
-        assertEquals(204800L, pdfItem.fileSizeBytes)
-        assertEquals("https://example.test/thumb.png", pdfItem.thumbnailLink)
+        val unifiedPdf = DriveDomainLogic.noteToUnified(allItems.first { it.note.gwsFileId == "file_pdf_1" }.note)
+        assertTrue(unifiedPdf.pinned)
+        assertEquals(204800L, unifiedPdf.fileSizeBytes)
 
-        // Category filtering
-        assertEquals(1, DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            listOf(syncedPdfNote, localDocNote, localMdNote), remoteFiles, NoteFilterCategory.PDF, ""
-        ).size)
-        assertEquals(1, DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            listOf(syncedPdfNote, localDocNote, localMdNote), remoteFiles, NoteFilterCategory.IMAGE, ""
-        ).size)
-        assertEquals(1, DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            listOf(syncedPdfNote, localDocNote, localMdNote), remoteFiles, NoteFilterCategory.MARKDOWN, ""
-        ).size)
-        assertEquals(1, DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            listOf(syncedPdfNote, localDocNote, localMdNote), remoteFiles, NoteFilterCategory.DOCUMENT, ""
-        ).size)
+        assertEquals(1, DriveScopedSearchLogic.searchKnownItems(notes, "", NoteFilterCategory.PDF, NoteSearchScopeMode.FILENAME_ONLY).size)
+        assertEquals(1, DriveScopedSearchLogic.searchKnownItems(notes, "", NoteFilterCategory.IMAGE, NoteSearchScopeMode.FILENAME_ONLY).size)
+        assertEquals(1, DriveScopedSearchLogic.searchKnownItems(notes, "", NoteFilterCategory.MARKDOWN, NoteSearchScopeMode.FILENAME_ONLY).size)
+        assertEquals(1, DriveScopedSearchLogic.searchKnownItems(notes, "", NoteFilterCategory.DOCUMENT, NoteSearchScopeMode.FILENAME_ONLY).size)
 
-        // Full-text hit on PDF body (keyword not in filename)
-        val fullTextResult = DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            notes = listOf(syncedPdfNote, localDocNote),
-            remoteDriveFiles = remoteFiles,
+        // Full-text hit intersects strictly with LinkPlan-known IDs
+        val fullTextResult = DriveScopedSearchLogic.searchKnownItems(
+            allNotes = notes,
+            query = "契約条項",
             filterCategory = NoteFilterCategory.ALL,
-            searchQuery = "契約条項",
-            driveFullTextHitIds = setOf("file_pdf_1")
+            mode = NoteSearchScopeMode.FILENAME_AND_BODY,
+            driveFullTextMatchedFileIds = setOf("file_pdf_1", "unknown_external_id")
         )
-        assertEquals(1, fullTextResult.size)
-        assertEquals("file_pdf_1", fullTextResult.first().gwsFileId)
+        assertEquals(listOf("file_pdf_1"), fullTextResult.map { it.note.gwsFileId })
     }
 
     @Test
     fun suggestUniqueFileName_neverOverwritesAndIncrementsSafely() {
-        assertEquals(
-            "photo.jpg",
-            DriveDomainLogic.suggestUniqueFileName("photo.jpg", listOf("other.jpg"))
-        )
-        assertEquals(
-            "photo (2).jpg",
-            DriveDomainLogic.suggestUniqueFileName("photo.jpg", listOf("photo.jpg"))
-        )
-        assertEquals(
-            "photo (3).jpg",
-            DriveDomainLogic.suggestUniqueFileName("photo.jpg", listOf("PHOTO.JPG", "photo (2).jpg"))
-        )
-        assertEquals(
-            "memo (2)",
-            DriveDomainLogic.suggestUniqueFileName("memo", listOf("memo"))
-        )
+        assertEquals("photo.jpg", DriveDomainLogic.suggestUniqueFileName("photo.jpg", listOf("other.jpg")))
+        assertEquals("photo (2).jpg", DriveDomainLogic.suggestUniqueFileName("photo.jpg", listOf("photo.jpg")))
+        assertEquals("photo (3).jpg", DriveDomainLogic.suggestUniqueFileName("photo.jpg", listOf("PHOTO.JPG", "photo (2).jpg")))
+        assertEquals("memo (2)", DriveDomainLogic.suggestUniqueFileName("memo", listOf("memo")))
     }
 
     @Test
@@ -206,10 +176,7 @@ class DriveMediaDomainLogicTest {
         val decoded = NoteFileMetaCodec.decode(encoded)
         assertNotNull(decoded)
         assertEquals(original, decoded)
-
-        // Legacy plain text and HTML notes safely return null
         assertNull(NoteFileMetaCodec.decode("普通のテキストメモ"))
-        assertNull(NoteFileMetaCodec.decode("<p><strong>HTML</strong>ドキュメント</p>"))
     }
 
     @Test
@@ -218,7 +185,7 @@ class DriveMediaDomainLogicTest {
         val pdfNote = NoteItem(
             id = sharedPdfId,
             title = "会場案内.pdf",
-            content = NoteFileMetaCodec.encode(DriveFileMeta(fileSizeBytes = 524_288L)),
+            content = DriveMetaCodec.encode(DriveEntryMetaV2(kind = DriveEntryKind.MANAGED_FILE, parentFolderId = "root_1", fileSizeBytes = 524_288L)),
             syncSource = SyncSource.GWS_DRIVE.wireValue,
             gwsFileId = "drive_pdf_shared",
             gwsMimeType = NoteFormat.PDF_MIME
@@ -226,7 +193,7 @@ class DriveMediaDomainLogicTest {
         val missingDriveImg = NoteItem(
             id = "drv_missing",
             title = "消えた写真.jpg",
-            content = NoteFileMetaCodec.encode(DriveFileMeta(isTrashedOrMissing = true)),
+            content = DriveMetaCodec.encode(DriveEntryMetaV2(kind = DriveEntryKind.MANAGED_FILE, accessState = DriveAccessState.TRASHED)),
             syncSource = SyncSource.GWS_DRIVE.wireValue,
             gwsFileId = "drive_img_gone",
             gwsMimeType = "image/jpeg"
@@ -249,7 +216,6 @@ class DriveMediaDomainLogicTest {
             )
         )
 
-        // Same PDF attached to Event, Task, and Place without duplicating the Note record
         val eventLinks = snapshot.linkedItemsFor(EntityType.EVENT, "evt_1")
         val pdfLinkOnEvent = eventLinks.first { it.entityId == sharedPdfId }
         assertFalse(pdfLinkOnEvent.isBroken)
@@ -257,13 +223,8 @@ class DriveMediaDomainLogicTest {
         assertTrue(pdfLinkOnEvent.subtitle.orEmpty().contains("512.0 KB"))
 
         assertEquals(1, snapshot.linkedItemsFor(EntityType.PLACE, "plc_1").count { it.entityId == sharedPdfId && !it.isBroken })
-
-        // Missing/trashed Drive file and completely deleted note both render safely as broken attachments
-        val missingDriveLink = eventLinks.first { it.entityId == "drv_missing" }
-        assertTrue(missingDriveLink.isBroken)
-
-        val deletedLinkOnTask = snapshot.linkedItemsFor(EntityType.TASK, "tsk_1").first { it.entityId == "completely_deleted_id" }
-        assertTrue(deletedLinkOnTask.isBroken)
+        assertTrue(eventLinks.first { it.entityId == "drv_missing" }.isBroken)
+        assertTrue(snapshot.linkedItemsFor(EntityType.TASK, "tsk_1").first { it.entityId == "completely_deleted_id" }.isBroken)
     }
 
     @Test

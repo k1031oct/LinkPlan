@@ -157,6 +157,7 @@ object HtmlEntityDecoder {
      * `noteFormat == NoteFormat.DOCUMENT`). Local notes, Markdown, and plain-text notes are returned unchanged.
      */
     fun normalizeDriveNoteOnRead(note: NoteItem): NoteItem {
+        if (DriveMetaCodec.isEncoded(note.content)) return note
         if (!note.isSyncedWithGws || note.noteFormat != NoteFormat.DOCUMENT) return note
         val repaired = repairLegacyDriveDocumentHtml(note.content)
         return if (repaired == note.content) note else note.copy(content = repaired)

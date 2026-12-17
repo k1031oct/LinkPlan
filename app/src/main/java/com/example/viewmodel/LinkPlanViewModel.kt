@@ -15,16 +15,17 @@ import com.example.data.NoOpDriveFolderPreferencesStore
 import com.example.data.NoOpWorkspaceLocalCacheStore
 import com.example.data.WorkspaceLocalCacheStore
 import com.example.data.WorkspaceRepository
-import com.example.data.gws.DriveFileAccessException
-import com.example.data.gws.DriveFolderAccessException
-import com.example.data.gws.DriveMediaCache
+import com.example.data.gws.DriveNoteBodyManager
 import com.example.data.gws.GwsAuthManager
 import com.example.data.gws.GwsLinkStore
 import com.example.data.gws.GwsStartupSyncController
 import com.example.data.gws.GwsStartupSyncCoordinator
 import com.example.data.gws.GwsSyncService
-import com.example.data.gws.LocalPickedFile
+import com.example.data.gws.InMemoryLinkPlanRootFolderStore
+import com.example.data.gws.LinkPlanDriveRepository
+import com.example.data.gws.LinkPlanRootFolderStore
 import com.example.data.gws.NoOpGwsLinkStore
+import com.example.data.gws.NoteBodyLoadState
 import com.example.data.gws.isGwsAuthError
 import com.example.data.map.PlaceGeocodingRepository
 import com.example.data.map.PlaceOutcome
@@ -35,9 +36,12 @@ import com.example.model.CalendarDomainLogic
 import com.example.model.CalendarViewMode
 import com.example.model.CalendarViewRenderState
 import com.example.model.CanonicalCalendarDataset
+import com.example.model.DriveCreationBoardState
 import com.example.model.DriveDomainLogic
-import com.example.model.DriveFileMeta
-import com.example.model.DriveFolderRef
+import com.example.model.DriveEntryKind
+import com.example.model.DriveEntryMetaV2
+import com.example.model.DriveFolderTreeLogic
+import com.example.model.DriveMetaCodec
 import com.example.model.EntityLink
 import com.example.model.EntityType
 import com.example.model.GwsCalendarInfo
@@ -48,9 +52,6 @@ import com.example.model.HomeHubDisplayModel
 import com.example.model.HomeScheduleDisplayModel
 import com.example.model.HomeSwipeNavigationLogic
 import com.example.model.LinkedItemSummary
-import com.example.model.NoteFileMetaCodec
-import com.example.model.NoteFilterCategory
-import com.example.model.NoteFormat
 import com.example.model.NoteItem
 import com.example.model.PlaceAutocompleteSuggestion
 import com.example.model.PlaceDomainLogic
@@ -86,7 +87,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -153,8 +153,40 @@ data class WorkspaceSnapshot(
                 EntityType.NOTE -> {
                     val foundNote = notes.firstOrNull { it.id == otherId }
                     if (foundNote != null) {
-                        val isMissingFile = foundNote.fileMeta?.isTrashedOrMissing == true
-                        if (isMissingFile) {
+                        val v2 = foundNote.v2Meta
+                        if (v2 != null) {
+                            if (v2.isBrokenOrInaccessible) {
+                                val brokenReason = DriveMetaCodec.accessStateLabel(v2.accessState)
+                                    ?: "Driveで見つからないかアクセスできません"
+                                LinkedItemSummary(
+                                    linkId = link.id,
+                                    entityType = EntityType.NOTE,
+                                    entityId = foundNote.id,
+                                    title = foundNote.title.ifBlank { "削除済み・取得できないファイル" },
+                                    subtitle = "$brokenReason（添付解除できます）",
+                                    isBroken = true
+                                )
+                            } else {
+                                val kindPrefix = if (v2.isImported) "取り込んだ資料" else foundNote.noteFormat.displayLabel
+                                val sizeStr = DriveDomainLogic.formatFileSize(v2.fileSizeBytes)
+                                LinkedItemSummary(
+                                    linkId = link.id,
+                                    entityType = EntityType.NOTE,
+                                    entityId = foundNote.id,
+                                    title = foundNote.title,
+                                    subtitle = listOfNotNull(kindPrefix, sizeStr).joinToString("・")
+                                )
+                            }
+                        } else if (DriveMetaCodec.isLegacyAutoSyncedDriveNote(foundNote)) {
+                            LinkedItemSummary(
+                                linkId = link.id,
+                                entityType = EntityType.NOTE,
+                                entityId = foundNote.id,
+                                title = foundNote.title.ifBlank { "旧自動同期メモ" },
+                                subtitle = "移行対象外の旧データです（添付解除できます）",
+                                isBroken = true
+                            )
+                        } else if (foundNote.fileMeta?.isTrashedOrMissing == true) {
                             LinkedItemSummary(
                                 linkId = link.id,
                                 entityType = EntityType.NOTE,
@@ -162,14 +194,6 @@ data class WorkspaceSnapshot(
                                 title = foundNote.title.ifBlank { "削除済み・取得できないファイル" },
                                 subtitle = "Driveで削除済みまたは権限がありません（添付解除できます）",
                                 isBroken = true
-                            )
-                        } else if (foundNote.isBinaryMedia) {
-                            LinkedItemSummary(
-                                linkId = link.id,
-                                entityType = EntityType.NOTE,
-                                entityId = foundNote.id,
-                                title = foundNote.title,
-                                subtitle = foundNote.plainPreviewText(48)
                             )
                         } else {
                             val preview = foundNote.plainPreviewText(40).ifBlank { foundNote.noteFormat.displayLabel }
@@ -182,7 +206,6 @@ data class WorkspaceSnapshot(
                             )
                         }
                     } else {
-                        // Missing / deleted note or file: render safely as a broken attachment that can be detached
                         LinkedItemSummary(
                             linkId = link.id,
                             entityType = EntityType.NOTE,
@@ -237,7 +260,8 @@ class LinkPlanViewModel(
     private val calendarPreferencesStore: CalendarPreferencesStore = NoOpCalendarPreferencesStore,
     private val placesSearchRepository: PlacesSearchRepository = PlacesSearchRepository(geocodingRepository),
     private val workspaceCacheStore: WorkspaceLocalCacheStore = NoOpWorkspaceLocalCacheStore,
-    private val calendarDisplayCache: CalendarDisplayCache = CalendarDisplayCache()
+    private val calendarDisplayCache: CalendarDisplayCache = CalendarDisplayCache(),
+    private val linkPlanRootFolderStore: LinkPlanRootFolderStore = InMemoryLinkPlanRootFolderStore()
 ) : ViewModel() {
 
     private var cachePersistJob: Job? = null
@@ -296,7 +320,6 @@ class LinkPlanViewModel(
 
     // Kept strictly in memory (never written to plaintext storage or logged)
     private var gwsAccessToken: String? = null
-    private val uploadMutex = Mutex()
     private var autocompleteJob: Job? = null
     private val refreshingPlaceIds = mutableSetOf<String>()
 
@@ -341,25 +364,34 @@ class LinkPlanViewModel(
     private val _holidayStatusMessage = MutableStateFlow<String?>(null)
     val holidayStatusMessage: StateFlow<String?> = _holidayStatusMessage.asStateFlow()
 
-    private val _defaultDriveFolder = MutableStateFlow(driveFolderPreferencesStore.getDefaultFolder(currentUserId))
-    val defaultDriveFolder: StateFlow<DriveFolderRef> = _defaultDriveFolder.asStateFlow()
-
-    private val _driveBrowseState = MutableStateFlow(DriveBrowseUiState())
-    val driveBrowseState: StateFlow<DriveBrowseUiState> = _driveBrowseState.asStateFlow()
-
-    private val _folderPickerState = MutableStateFlow(DriveFolderPickerUiState())
-    val folderPickerState: StateFlow<DriveFolderPickerUiState> = _folderPickerState.asStateFlow()
-
-    private val _uploadState = MutableStateFlow(
-        DriveUploadUiState(destinationFolder = driveFolderPreferencesStore.getDefaultFolder(currentUserId))
-    )
-    val uploadState: StateFlow<DriveUploadUiState> = _uploadState.asStateFlow()
-
-    private val _mediaPreviewState = MutableStateFlow<MediaPreviewUiState?>(null)
-    val mediaPreviewState: StateFlow<MediaPreviewUiState?> = _mediaPreviewState.asStateFlow()
-
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    val driveRepository: LinkPlanDriveRepository =
+        LinkPlanDriveRepository(repository, linkPlanRootFolderStore)
+    val noteBodyManager: DriveNoteBodyManager = DriveNoteBodyManager(repository)
+    val driveController: DriveWorkspaceController = DriveWorkspaceController(
+        currentUserId = currentUserId,
+        driveRepository = driveRepository,
+        noteBodyManager = noteBodyManager,
+        scope = viewModelScope,
+        getAccessToken = { gwsAccessToken },
+        onAuthExpired = { msg -> markNeedsReauth(msg) },
+        onMessage = { msg -> _snackbarMessage.value = msg }
+    )
+
+    val driveWorkspaceState: StateFlow<DriveWorkspaceUiState>
+        get() = driveController.workspaceState
+    val driveCreationBoardState: StateFlow<DriveCreationBoardState>
+        get() = driveController.creationBoardState
+    val rootRecoveryState: StateFlow<RootRecoveryBoardState>
+        get() = driveController.rootRecoveryState
+    val noteBodyLoadState: StateFlow<NoteBodyLoadState>
+        get() = driveController.noteBodyState
+    val folderMoveDialogState: StateFlow<FolderMoveDialogState?>
+        get() = driveController.moveDialogState
+    val mediaPreviewState: StateFlow<MediaPreviewUiState?>
+        get() = driveController.mediaPreviewState
 
     private val _placeSearchUiState = MutableStateFlow(PlaceSearchUiState())
     val placeSearchUiState: StateFlow<PlaceSearchUiState> = _placeSearchUiState.asStateFlow()
@@ -595,11 +627,6 @@ class LinkPlanViewModel(
         }
     }
 
-    fun setDefaultDriveFolder(folder: DriveFolderRef) {
-        _defaultDriveFolder.value = folder
-        driveFolderPreferencesStore.setDefaultFolder(currentUserId, folder)
-    }
-
     fun clearSnackbar() {
         _snackbarMessage.value = null
     }
@@ -624,16 +651,20 @@ class LinkPlanViewModel(
                 statusMessage = statusMessage ?: it.statusMessage
             )
         }
+        val snap = currentSnapshot()
+        driveController.verifyAndOpenRootIfNeeded(snap.notes, snap.links)
     }
 
     fun onGwsAuthorized(accessToken: String, triggerSync: Boolean = true) {
         applyAuthorizedState(accessToken, statusMessage = "Google Workspaceと連携しました")
+        val snap = currentSnapshot()
         if (triggerSync) {
             syncNowWithGws()
         } else {
             viewModelScope.launch {
                 refreshUserCalendarsInternal(accessToken)
                 refreshPublicHolidaysInternal(_holidayCountry.value)
+                driveController.verifyAndOpenRoot(snap.notes, snap.links)
             }
         }
     }
@@ -728,7 +759,7 @@ class LinkPlanViewModel(
                     syncing = true,
                     needsReauth = false,
                     errorMessage = null,
-                    statusMessage = "GWSからデータを読み込み中…"
+                    statusMessage = "カレンダーとタスクを同期中…"
                 )
             }
             refreshUserCalendarsInternal(token)
@@ -738,11 +769,11 @@ class LinkPlanViewModel(
                 accessToken = token,
                 existingEvents = snap.events,
                 existingTasks = snap.tasks,
-                existingNotes = snap.notes,
                 selectedCalendarIds = _visibleCalendarIds.value,
                 primaryCalendarId = _calendars.value.firstOrNull { it.primary }?.id
             )
             refreshPublicHolidaysInternal(_holidayCountry.value)
+            driveController.verifyAndOpenRoot(snap.notes, snap.links)
             result.fold(
                 onSuccess = { summary ->
                     val partialErr = summary.partialErrorMessage
@@ -758,8 +789,8 @@ class LinkPlanViewModel(
                             lastSyncMillis = System.currentTimeMillis(),
                             calendarCount = summary.calendarSynced,
                             tasksCount = summary.tasksSynced,
-                            driveNotesCount = summary.driveNotesSynced,
-                            statusMessage = "同期完了: 予定${summary.calendarSynced}件 / タスク${summary.tasksSynced}件 / Driveメモ${summary.driveNotesSynced}件",
+                            driveNotesCount = 0,
+                            statusMessage = "同期完了: 予定${summary.calendarSynced}件 / タスク${summary.tasksSynced}件",
                             errorMessage = partialErr
                         )
                     }
@@ -1323,779 +1354,7 @@ class LinkPlanViewModel(
         }
     }
 
-    // --- NOTES ---
-
-    fun saveNote(
-        note: NoteItem,
-        syncToGws: Boolean = true,
-        destinationFolderId: String? = null,
-        onSaved: (String) -> Unit = {}
-    ) {
-        viewModelScope.launch {
-            var toSave = note
-            val token = gwsAccessToken
-            var driveSyncError: String? = null
-            var folderAccessError: String? = null
-            if (syncToGws && !token.isNullOrBlank()) {
-                val targetFolderId = destinationFolderId?.takeIf { it.isNotBlank() }
-                    ?: if (note.gwsFileId.isNullOrBlank()) _defaultDriveFolder.value.id else null
-                val gwsResult = gwsSyncService.pushNoteToGws(
-                    accessToken = token,
-                    note = note,
-                    destinationFolderId = targetFolderId
-                )
-                gwsResult.onSuccess { synced -> toSave = synced }
-                    .onFailure { err ->
-                        if (err is DriveFolderAccessException) {
-                            folderAccessError = err.message
-                        } else {
-                            if (isGwsAuthError(err)) {
-                                markNeedsReauth("Google Workspaceの認証期限が切れました。再連携してください。")
-                            }
-                            driveSyncError = err.localizedMessage ?: "通信エラー"
-                        }
-                    }
-            }
-            repository.saveNote(currentUserId, toSave).fold(
-                onSuccess = { savedId ->
-                    _snackbarMessage.value = when {
-                        folderAccessError != null -> "アプリ内に保存済み（Drive保存先エラー: $folderAccessError）"
-                        driveSyncError != null -> "アプリ内に保存しました（Googleドライブ同期失敗・再試行可: $driveSyncError）"
-                        toSave.isSyncedWithGws -> "メモをGoogleドライブとクラウドに保存しました"
-                        else -> "メモを保存しました"
-                    }
-                    onSaved(savedId)
-                },
-                onFailure = { err ->
-                    _snackbarMessage.value = err.localizedMessage ?: "メモの保存に失敗しました。"
-                }
-            )
-        }
-    }
-
-    // --- GOOGLE DRIVE MEDIA BROWSING, SEARCH, FOLDER PICKER, UPLOAD & PREVIEW ---
-
-    fun refreshDriveBrowse(
-        searchQuery: String = _driveBrowseState.value.searchQuery,
-        filterCategory: NoteFilterCategory = _driveBrowseState.value.filterCategory
-    ) {
-        val token = gwsAccessToken
-        _driveBrowseState.update {
-            it.copy(
-                searchQuery = searchQuery,
-                filterCategory = filterCategory,
-                errorMessage = null,
-                isLoading = !token.isNullOrBlank(),
-                driveFullTextHitIds = if (searchQuery.isBlank()) emptySet() else it.driveFullTextHitIds
-            )
-        }
-        if (token.isNullOrBlank()) return
-
-        viewModelScope.launch {
-            val result = gwsSyncService.listDriveFilesPage(
-                accessToken = token,
-                searchQuery = searchQuery.takeIf { it.isNotBlank() },
-                filterCategory = filterCategory,
-                pageToken = null,
-                pageSize = 25
-            )
-            result.fold(
-                onSuccess = { page ->
-                    _driveBrowseState.update { state ->
-                        if (state.searchQuery != searchQuery || state.filterCategory != filterCategory) {
-                            state
-                        } else {
-                            state.copy(
-                                remoteFiles = page.files,
-                                nextPageToken = page.nextPageToken,
-                                isLoading = false,
-                                driveFullTextHitIds = if (searchQuery.isNotBlank()) {
-                                    page.files.map { it.id }.toSet()
-                                } else {
-                                    emptySet()
-                                },
-                                errorMessage = null
-                            )
-                        }
-                    }
-                },
-                onFailure = { err ->
-                    if (isGwsAuthError(err)) {
-                        markNeedsReauth("Google Workspaceの認証期限が切れました。再連携してください。")
-                    }
-                    _driveBrowseState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = err.localizedMessage ?: "Googleドライブの読み込みに失敗しました。"
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    fun loadMoreDriveFiles() {
-        val token = gwsAccessToken ?: return
-        val current = _driveBrowseState.value
-        val nextToken = current.nextPageToken ?: return
-        if (current.isLoadingMore || current.isLoading) return
-
-        _driveBrowseState.update { it.copy(isLoadingMore = true, errorMessage = null) }
-        viewModelScope.launch {
-            val result = gwsSyncService.listDriveFilesPage(
-                accessToken = token,
-                searchQuery = current.searchQuery.takeIf { it.isNotBlank() },
-                filterCategory = current.filterCategory,
-                pageToken = nextToken,
-                pageSize = 25
-            )
-            result.fold(
-                onSuccess = { page ->
-                    _driveBrowseState.update { state ->
-                        val mergedFiles = (state.remoteFiles + page.files).distinctBy { it.id }
-                        val nextHits = if (state.searchQuery.isNotBlank()) {
-                            state.driveFullTextHitIds + page.files.map { it.id }
-                        } else {
-                            emptySet()
-                        }
-                        state.copy(
-                            remoteFiles = mergedFiles,
-                            nextPageToken = page.nextPageToken,
-                            isLoadingMore = false,
-                            driveFullTextHitIds = nextHits
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _driveBrowseState.update {
-                        it.copy(
-                            isLoadingMore = false,
-                            errorMessage = err.localizedMessage ?: "追加読み込みに失敗しました。"
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    fun openFolderPicker() {
-        val token = gwsAccessToken
-        _folderPickerState.value = DriveFolderPickerUiState(
-            breadcrumbs = listOf(DriveFolderRef.MY_DRIVE_ROOT),
-            isLoading = !token.isNullOrBlank(),
-            errorMessage = if (token.isNullOrBlank()) "Google Workspaceを連携するとDriveフォルダを選択できます。" else null
-        )
-        if (token.isNullOrBlank()) return
-        loadFoldersForCurrentBreadcrumb(token, alsoLoadShared = true)
-    }
-
-    fun navigateIntoFolder(folder: DriveFolderRef) {
-        val token = gwsAccessToken ?: return
-        _folderPickerState.update { state ->
-            val nextBreadcrumbs = if (folder.isShared && state.breadcrumbs.none { it.id == folder.id }) {
-                listOf(DriveFolderRef.MY_DRIVE_ROOT, folder)
-            } else {
-                val basePath = state.currentFolder.pathDisplay
-                val resolvedFolder = if (folder.pathDisplay == folder.name) {
-                    folder.copy(pathDisplay = "$basePath / ${folder.name}")
-                } else {
-                    folder
-                }
-                state.breadcrumbs + resolvedFolder
-            }
-            state.copy(
-                breadcrumbs = nextBreadcrumbs,
-                searchQuery = "",
-                searchResults = emptyList(),
-                isLoading = true,
-                errorMessage = null
-            )
-        }
-        loadFoldersForCurrentBreadcrumb(token, alsoLoadShared = false)
-    }
-
-    fun navigateUpFolder() {
-        val token = gwsAccessToken ?: return
-        val current = _folderPickerState.value
-        if (current.breadcrumbs.size <= 1) return
-        _folderPickerState.update {
-            it.copy(
-                breadcrumbs = it.breadcrumbs.dropLast(1),
-                searchQuery = "",
-                searchResults = emptyList(),
-                isLoading = true,
-                errorMessage = null
-            )
-        }
-        loadFoldersForCurrentBreadcrumb(token, alsoLoadShared = false)
-    }
-
-    fun navigateToBreadcrumb(index: Int) {
-        val token = gwsAccessToken ?: return
-        val current = _folderPickerState.value
-        if (index < 0 || index >= current.breadcrumbs.size) return
-        _folderPickerState.update {
-            it.copy(
-                breadcrumbs = it.breadcrumbs.take(index + 1),
-                searchQuery = "",
-                searchResults = emptyList(),
-                isLoading = true,
-                errorMessage = null
-            )
-        }
-        loadFoldersForCurrentBreadcrumb(token, alsoLoadShared = false)
-    }
-
-    fun searchDriveFolders(query: String) {
-        val token = gwsAccessToken
-        _folderPickerState.update {
-            it.copy(
-                searchQuery = query,
-                searchResults = if (query.isBlank()) emptyList() else it.searchResults,
-                isLoading = query.isNotBlank() && !token.isNullOrBlank(),
-                errorMessage = null
-            )
-        }
-        if (query.isBlank() || token.isNullOrBlank()) return
-        viewModelScope.launch {
-            gwsSyncService.searchFolders(token, query).fold(
-                onSuccess = { results ->
-                    _folderPickerState.update { state ->
-                        if (state.searchQuery != query) state
-                        else state.copy(searchResults = results, isLoading = false, errorMessage = null)
-                    }
-                },
-                onFailure = { err ->
-                    _folderPickerState.update {
-                        it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "フォルダ検索に失敗しました。")
-                    }
-                }
-            )
-        }
-    }
-
-    fun createFolderInCurrent(folderName: String, onCreated: (DriveFolderRef) -> Unit = {}) {
-        val token = gwsAccessToken
-        if (token.isNullOrBlank()) {
-            _folderPickerState.update { it.copy(errorMessage = "Google Workspaceと連携してください。") }
-            return
-        }
-        val parent = _folderPickerState.value.currentFolder
-        _folderPickerState.update { it.copy(isCreatingFolder = true, errorMessage = null) }
-        viewModelScope.launch {
-            gwsSyncService.createDriveFolder(
-                accessToken = token,
-                parentFolderId = parent.id,
-                parentPathDisplay = parent.pathDisplay,
-                folderName = folderName
-            ).fold(
-                onSuccess = { created ->
-                    _folderPickerState.update { state ->
-                        state.copy(
-                            isCreatingFolder = false,
-                            childFolders = (state.childFolders + created).sortedBy { it.name.lowercase(Locale.ROOT) },
-                            errorMessage = null
-                        )
-                    }
-                    _snackbarMessage.value = "フォルダ「${created.name}」を作成しました"
-                    onCreated(created)
-                },
-                onFailure = { err ->
-                    _folderPickerState.update {
-                        it.copy(
-                            isCreatingFolder = false,
-                            errorMessage = err.localizedMessage ?: "フォルダの作成に失敗しました。"
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    private fun loadFoldersForCurrentBreadcrumb(token: String, alsoLoadShared: Boolean) {
-        val targetFolder = _folderPickerState.value.currentFolder
-        viewModelScope.launch {
-            val childRes = gwsSyncService.listFoldersInParent(token, targetFolder.id)
-            val sharedRes = if (alsoLoadShared) {
-                gwsSyncService.listSharedFoldersAndDrives(token)
-            } else {
-                null
-            }
-            childRes.fold(
-                onSuccess = { folders ->
-                    val enriched = folders.map { child ->
-                        child.copy(pathDisplay = "${targetFolder.pathDisplay} / ${child.name}")
-                    }
-                    _folderPickerState.update { state ->
-                        state.copy(
-                            childFolders = enriched,
-                            sharedFolders = sharedRes?.getOrNull() ?: state.sharedFolders,
-                            isLoading = false,
-                            errorMessage = null
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    if (isGwsAuthError(err)) {
-                        markNeedsReauth("Google Workspaceの認証期限が切れました。再連携してください。")
-                    }
-                    _folderPickerState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = err.localizedMessage ?: "フォルダ一覧を取得できませんでした。"
-                        )
-                    }
-                }
-            )
-        }
-    }
-
-    fun preparePickedFilesForUpload(
-        files: List<LocalPickedFile>,
-        destination: DriveFolderRef = _defaultDriveFolder.value
-    ) {
-        if (files.isEmpty()) return
-        _uploadState.value = DriveUploadUiState(
-            items = files.map { PendingUploadItem(picked = it, editableName = it.displayName) },
-            destinationFolder = destination,
-            isUploading = false,
-            needsFolderReselect = false,
-            folderErrorMessage = null,
-            summaryMessage = null,
-            allFinishedSuccessfully = false
-        )
-    }
-
-    fun updateUploadDestinationFolder(folder: DriveFolderRef, rememberAsDefault: Boolean = true) {
-        if (rememberAsDefault) {
-            setDefaultDriveFolder(folder)
-        }
-        _uploadState.update { state ->
-            state.copy(
-                destinationFolder = folder,
-                needsFolderReselect = false,
-                folderErrorMessage = null,
-                items = state.items.map { item ->
-                    if (item.status == UploadItemStatus.DUPLICATE_CONFLICT || item.status == UploadItemStatus.FAILED) {
-                        item.copy(
-                            status = UploadItemStatus.PENDING,
-                            duplicateSuggestion = null,
-                            allowSameNameConfirmed = false,
-                            errorMessage = null
-                        )
-                    } else {
-                        item
-                    }
-                }
-            )
-        }
-    }
-
-    fun updatePendingUploadFileName(uploadId: String, newName: String) {
-        _uploadState.update { state ->
-            state.copy(
-                items = state.items.map { item ->
-                    if (item.picked.uploadId == uploadId && item.status != UploadItemStatus.SUCCEEDED) {
-                        item.copy(
-                            editableName = newName,
-                            duplicateSuggestion = null,
-                            allowSameNameConfirmed = false,
-                            status = UploadItemStatus.PENDING,
-                            errorMessage = null
-                        )
-                    } else {
-                        item
-                    }
-                }
-            )
-        }
-    }
-
-    fun applyDuplicateRename(uploadId: String, suggestedName: String) {
-        updatePendingUploadFileName(uploadId, suggestedName)
-    }
-
-    fun confirmAllowSameName(uploadId: String) {
-        _uploadState.update { state ->
-            state.copy(
-                items = state.items.map { item ->
-                    if (item.picked.uploadId == uploadId) {
-                        item.copy(
-                            allowSameNameConfirmed = true,
-                            duplicateSuggestion = null,
-                            status = UploadItemStatus.PENDING,
-                            errorMessage = null
-                        )
-                    } else {
-                        item
-                    }
-                }
-            )
-        }
-    }
-
-    fun removePendingUploadItem(uploadId: String) {
-        _uploadState.update { state ->
-            state.copy(items = state.items.filterNot { it.picked.uploadId == uploadId })
-        }
-    }
-
-    fun clearUploadState() {
-        _uploadState.value = DriveUploadUiState(destinationFolder = _defaultDriveFolder.value)
-    }
-
-    fun executePendingUploads(appContext: Context) {
-        val token = gwsAccessToken
-        if (token.isNullOrBlank()) {
-            _uploadState.update {
-                it.copy(
-                    isUploading = false,
-                    summaryMessage = "Googleドライブに保存するにはGoogle Workspace連携が必要です。"
-                )
-            }
-            return
-        }
-        val safeContext = appContext.applicationContext
-        viewModelScope.launch {
-            if (!uploadMutex.tryLock()) return@launch
-            try {
-                val destination = _uploadState.value.destinationFolder
-                _uploadState.update {
-                    it.copy(
-                        isUploading = true,
-                        needsFolderReselect = false,
-                        folderErrorMessage = null,
-                        summaryMessage = null,
-                        allFinishedSuccessfully = false
-                    )
-                }
-
-                // Step 1: Verify destination folder exists and is writable; NEVER silently fall back to root
-                val verifyRes = gwsSyncService.verifyWritableFolder(token, destination.id)
-                if (verifyRes.isFailure) {
-                    val err = verifyRes.exceptionOrNull()
-                    if (err != null && isGwsAuthError(err)) {
-                        markNeedsReauth("Google Workspaceの認証期限が切れました。再連携してください。")
-                    }
-                    _uploadState.update {
-                        it.copy(
-                            isUploading = false,
-                            needsFolderReselect = true,
-                            folderErrorMessage = err?.localizedMessage
-                                ?: "保存先フォルダを確認できませんでした。別のフォルダを選び直してください。"
-                        )
-                    }
-                    return@launch
-                }
-
-                // Step 2: Process each pending or failed item sequentially with duplicate check & idempotency
-                val snapshotItems = _uploadState.value.items
-                var anyConflictOrFailure = false
-                var uploadedNow = 0
-
-                for (item in snapshotItems) {
-                    if (item.status == UploadItemStatus.SUCCEEDED) continue
-                    val cleanName = DriveDomainLogic.sanitizeDisplayFileName(
-                        rawName = item.editableName,
-                        fallbackPrefix = "upload",
-                        fallbackExt = ""
-                    )
-
-                    if (!item.allowSameNameConfirmed) {
-                        val dupRes = gwsSyncService.findDuplicateNamesInFolder(token, destination.id, cleanName)
-                        if (dupRes.isFailure) {
-                            val err = dupRes.exceptionOrNull()
-                            if (err is DriveFolderAccessException) {
-                                _uploadState.update {
-                                    it.copy(
-                                        isUploading = false,
-                                        needsFolderReselect = true,
-                                        folderErrorMessage = err.message
-                                    )
-                                }
-                                return@launch
-                            }
-                            anyConflictOrFailure = true
-                            markUploadItemStatus(
-                                uploadId = item.picked.uploadId,
-                                status = UploadItemStatus.FAILED,
-                                errorMessage = err?.localizedMessage ?: "重複確認に失敗しました。"
-                            )
-                            continue
-                        }
-                        val existingNames = dupRes.getOrDefault(emptyList())
-                        val hasExactDup = existingNames.any { it.equals(cleanName, ignoreCase = true) }
-                        if (hasExactDup) {
-                            val suggestion = DriveDomainLogic.suggestUniqueFileName(cleanName, existingNames)
-                            anyConflictOrFailure = true
-                            _uploadState.update { st ->
-                                st.copy(
-                                    items = st.items.map { cur ->
-                                        if (cur.picked.uploadId == item.picked.uploadId) {
-                                            cur.copy(
-                                                status = UploadItemStatus.DUPLICATE_CONFLICT,
-                                                duplicateSuggestion = suggestion,
-                                                errorMessage = "同じファイル名が保存先に存在します（上書きしません）。別名に変更するか確認してください。"
-                                            )
-                                        } else cur
-                                    }
-                                )
-                            }
-                            continue
-                        }
-                    }
-
-                    markUploadItemStatus(item.picked.uploadId, UploadItemStatus.UPLOADING, null)
-
-                    val bytesResult = runCatching {
-                        withContext(Dispatchers.IO) {
-                            DriveMediaCache.readBytesFromUri(safeContext, item.picked.uri)
-                        }
-                    }
-                    if (bytesResult.isFailure) {
-                        anyConflictOrFailure = true
-                        markUploadItemStatus(
-                            uploadId = item.picked.uploadId,
-                            status = UploadItemStatus.FAILED,
-                            errorMessage = bytesResult.exceptionOrNull()?.localizedMessage
-                                ?: "ローカルファイルを読み込めませんでした。"
-                        )
-                        continue
-                    }
-                    val rawBytes = bytesResult.getOrThrow()
-
-                    val uploadRes = gwsSyncService.uploadBinaryFileToDrive(
-                        accessToken = token,
-                        parentFolderId = destination.id,
-                        fileName = cleanName,
-                        mimeType = item.picked.mimeType,
-                        bytes = rawBytes,
-                        uploadId = item.picked.uploadId
-                    )
-                    uploadRes.fold(
-                        onSuccess = { remoteFile ->
-                            uploadedNow++
-                            val format = remoteFile.format
-                            val contentForFirestore = if (format.isBinaryMedia) {
-                                NoteFileMetaCodec.encode(
-                                    DriveFileMeta(
-                                        fileSizeBytes = remoteFile.sizeBytes ?: rawBytes.size.toLong(),
-                                        modifiedEpochMillis = remoteFile.modifiedEpochMillis ?: System.currentTimeMillis(),
-                                        parentFolderId = destination.id,
-                                        parentFolderName = destination.name,
-                                        thumbnailLink = remoteFile.thumbnailLink,
-                                        isTrashedOrMissing = false
-                                    )
-                                )
-                            } else {
-                                rawBytes.toString(Charsets.UTF_8).take(48_000)
-                            }
-                            val deterministicId = DriveDomainLogic.buildDeterministicDriveNoteDocId(remoteFile.id)
-                            val noteRecord = NoteItem(
-                                id = deterministicId,
-                                userId = currentUserId,
-                                title = remoteFile.name.take(200),
-                                content = contentForFirestore,
-                                pinned = false,
-                                colorKey = "IVORY",
-                                tags = listOf("Drive"),
-                                syncSource = SyncSource.GWS_DRIVE.wireValue,
-                                gwsFileId = remoteFile.id,
-                                gwsMimeType = remoteFile.mimeType,
-                                gwsWebViewLink = remoteFile.webViewLink
-                            )
-                            repository.saveNote(
-                                userId = currentUserId,
-                                note = noteRecord,
-                                createWithExplicitId = true
-                            )
-                            // Immediately reflect uploaded file in list, search, and attachment picker
-                            _driveBrowseState.update { st ->
-                                st.copy(remoteFiles = (listOf(remoteFile) + st.remoteFiles).distinctBy { it.id })
-                            }
-                            _uploadState.update { st ->
-                                st.copy(
-                                    items = st.items.map { cur ->
-                                        if (cur.picked.uploadId == item.picked.uploadId) {
-                                            cur.copy(
-                                                editableName = remoteFile.name,
-                                                status = UploadItemStatus.SUCCEEDED,
-                                                errorMessage = null,
-                                                uploadedDriveFileId = remoteFile.id
-                                            )
-                                        } else cur
-                                    }
-                                )
-                            }
-                        },
-                        onFailure = { err ->
-                            anyConflictOrFailure = true
-                            if (err is DriveFolderAccessException) {
-                                _uploadState.update {
-                                    it.copy(
-                                        isUploading = false,
-                                        needsFolderReselect = true,
-                                        folderErrorMessage = err.message
-                                    )
-                                }
-                                markUploadItemStatus(item.picked.uploadId, UploadItemStatus.FAILED, err.message)
-                                return@launch
-                            }
-                            if (isGwsAuthError(err)) {
-                                markNeedsReauth("Google Workspaceの認証期限が切れました。再連携してください。")
-                            }
-                            markUploadItemStatus(
-                                uploadId = item.picked.uploadId,
-                                status = UploadItemStatus.FAILED,
-                                errorMessage = err.localizedMessage ?: "アップロードに失敗しました。再試行できます。"
-                            )
-                        }
-                    )
-                }
-
-                if (uploadedNow > 0) {
-                    setDefaultDriveFolder(destination)
-                }
-
-                val finalItems = _uploadState.value.items
-                val allSucceeded = finalItems.isNotEmpty() && finalItems.all { it.status == UploadItemStatus.SUCCEEDED }
-                _uploadState.update { st ->
-                    st.copy(
-                        isUploading = false,
-                        allFinishedSuccessfully = allSucceeded,
-                        summaryMessage = when {
-                            allSucceeded -> "${finalItems.size}件のファイルを「${destination.name}」へ保存しました"
-                            st.hasDuplicateConflict -> "同名ファイルが見つかりました。ファイル名を変更するか確認して続行してください。"
-                            anyConflictOrFailure -> "一部のファイルでエラーが発生しました。選択を保持したまま再試行できます。"
-                            else -> null
-                        }
-                    )
-                }
-                if (allSucceeded) {
-                    _snackbarMessage.value = "${finalItems.size}件のファイルをGoogleドライブへ保存しました"
-                }
-            } finally {
-                uploadMutex.unlock()
-            }
-        }
-    }
-
-    private fun markUploadItemStatus(uploadId: String, status: UploadItemStatus, errorMessage: String?) {
-        _uploadState.update { st ->
-            st.copy(
-                items = st.items.map { cur ->
-                    if (cur.picked.uploadId == uploadId) {
-                        cur.copy(status = status, errorMessage = errorMessage)
-                    } else cur
-                }
-            )
-        }
-    }
-
-    fun openMediaPreview(appContext: Context, item: UnifiedNoteListItem) {
-        val safeContext = appContext.applicationContext
-        val fileId = item.gwsFileId
-        if (fileId.isNullOrBlank()) {
-            _mediaPreviewState.value = MediaPreviewUiState(
-                item = item,
-                isLoading = false,
-                errorMessage = "プレビュー対象のDriveファイルIDが見つかりません。",
-                isBrokenOrMissing = true
-            )
-            return
-        }
-        val targetFile = DriveMediaCache.getPreviewCacheFile(
-            context = safeContext,
-            fileId = fileId,
-            mimeType = item.mimeType,
-            fileName = item.title
-        )
-        val token = gwsAccessToken
-        if (token.isNullOrBlank()) {
-            if (targetFile.exists() && targetFile.length() > 0L) {
-                _mediaPreviewState.value = MediaPreviewUiState(
-                    item = item,
-                    isLoading = false,
-                    cachedFile = targetFile
-                )
-            } else {
-                _mediaPreviewState.value = MediaPreviewUiState(
-                    item = item,
-                    isLoading = false,
-                    errorMessage = "Google Workspaceと連携するとファイル本体を読み込んで表示できます。"
-                )
-            }
-            return
-        }
-
-        _mediaPreviewState.value = MediaPreviewUiState(item = item, isLoading = true)
-        viewModelScope.launch {
-            gwsSyncService.downloadDriveFileToCache(
-                accessToken = token,
-                fileId = fileId,
-                targetFile = targetFile
-            ).fold(
-                onSuccess = { downloaded ->
-                    _mediaPreviewState.update { cur ->
-                        if (cur?.item?.gwsFileId == fileId) {
-                            cur.copy(isLoading = false, cachedFile = downloaded, errorMessage = null, isBrokenOrMissing = false)
-                        } else cur
-                    }
-                },
-                onFailure = { err ->
-                    val missing = (err as? DriveFileAccessException)?.isMissingOrForbidden == true
-                    if (!missing && isGwsAuthError(err)) {
-                        markNeedsReauth("Google Workspaceの認証期限が切れました。再連携してください。")
-                    }
-                    if (missing && item.noteItem != null && item.noteItem.isBinaryMedia) {
-                        // Persist broken flag so referencing attachments reflect safe broken status
-                        val brokenMeta = (item.noteItem.fileMeta ?: DriveFileMeta()).copy(isTrashedOrMissing = true)
-                        repository.saveNote(
-                            userId = currentUserId,
-                            note = item.noteItem.copy(content = NoteFileMetaCodec.encode(brokenMeta))
-                        )
-                    }
-                    _mediaPreviewState.update { cur ->
-                        if (cur?.item?.gwsFileId == fileId) {
-                            cur.copy(
-                                isLoading = false,
-                                errorMessage = err.localizedMessage ?: "ファイルの読み込みに失敗しました。",
-                                isBrokenOrMissing = missing
-                            )
-                        } else cur
-                    }
-                }
-            )
-        }
-    }
-
-    fun dismissMediaPreview() {
-        _mediaPreviewState.value = null
-    }
-
-    fun openUnifiedTextNoteForEdit(
-        item: UnifiedNoteListItem,
-        onReady: (NoteItem) -> Unit
-    ) {
-        item.noteItem?.let { existing ->
-            onReady(existing)
-            return
-        }
-        val fileId = item.gwsFileId ?: return
-        val deterministicId = DriveDomainLogic.buildDeterministicDriveNoteDocId(fileId)
-        val draft = NoteItem(
-            id = deterministicId,
-            userId = currentUserId,
-            title = item.title,
-            content = "",
-            tags = listOf("Drive"),
-            syncSource = SyncSource.GWS_DRIVE.wireValue,
-            gwsFileId = fileId,
-            gwsMimeType = item.mimeType,
-            gwsWebViewLink = item.webViewLink
-        )
-        onReady(draft)
-    }
+    // --- NOTES & LINKPLAN DRIVE FOLDER DELEGATION ---
 
     fun toggleNotePinned(note: NoteItem) {
         viewModelScope.launch {
@@ -2106,18 +1365,18 @@ class LinkPlanViewModel(
     }
 
     fun deleteNote(note: NoteItem) {
-        viewModelScope.launch {
-            val token = gwsAccessToken
-            if (note.isSyncedWithGws && !token.isNullOrBlank()) {
-                gwsSyncService.trashNoteInGws(token, note)
-            }
-            // Intentionally keep existing entity->note links so entities referencing a deleted note
-            // surface a safe "broken attachment" state with an explicit detach action instead of crashing.
-            repository.deleteNote(currentUserId, note.id).fold(
-                onSuccess = { _snackbarMessage.value = "メモを削除しました" },
-                onFailure = { err -> _snackbarMessage.value = err.localizedMessage ?: "メモの削除に失敗しました。" }
-            )
-        }
+        val snap = currentSnapshot()
+        driveController.deleteEntry(note, snap.notes, snap.links)
+    }
+
+    fun verifyDriveRootFolder() {
+        val snap = currentSnapshot()
+        driveController.verifyAndOpenRoot(snap.notes, snap.links)
+    }
+
+    fun handlePickerResult(pickerToken: String?, fileIds: List<String>, onImported: (List<NoteItem>) -> Unit = {}) {
+        val snap = currentSnapshot()
+        driveController.onPickerFilesSelected(pickerToken, fileIds, snap.notes, onImported)
     }
 
     // --- SAVED PLACES, GOOGLE PLACES (NEW) & MAP GEOCODING ---
@@ -2332,7 +1591,7 @@ class LinkPlanViewModel(
                 val gid = place.googlePlaceId?.trim()?.takeIf { it.isNotEmpty() }
                 if (gid == null) {
                     _refreshFailuresByPlaceId.update {
-                        it + (place.id to "Google Place IDが未保存のため座標を更新できません")
+                        it + (place.id to "場所識別情報が未保存のため座標を更新できません")
                     }
                     return@launch
                 }
@@ -2354,7 +1613,7 @@ class LinkPlanViewModel(
                     },
                     onFailure = { err ->
                         _refreshFailuresByPlaceId.update {
-                            it + (place.id to (err.localizedMessage ?: "Google Places座標の再取得に失敗しました"))
+                            it + (place.id to (err.localizedMessage ?: "場所の位置情報を再取得できませんでした"))
                         }
                     }
                 )
@@ -2409,8 +1668,8 @@ class LinkPlanViewModel(
     }
 
     /**
-     * Attaches any selected Note, PDF, or Image (whether already in Firestore or browsed from
-     * Google Drive) by reference ID only — never duplicating the Drive file or Note record.
+     * Attaches selected LinkPlan-known files/notes by reference ID only — never duplicating
+     * files, moving folders, or writing body text to Firestore.
      */
     fun attachUnifiedItemsToEntity(
         sourceType: EntityType,
@@ -2430,25 +1689,18 @@ class LinkPlanViewModel(
                             existing.id
                         } else {
                             val deterministicId = DriveDomainLogic.buildDeterministicDriveNoteDocId(item.gwsFileId)
-                            val contentVal = if (item.format.isBinaryMedia) {
-                                NoteFileMetaCodec.encode(
-                                    DriveFileMeta(
-                                        fileSizeBytes = item.fileSizeBytes,
-                                        modifiedEpochMillis = item.updatedEpochMillis.takeIf { it > 0L },
-                                        parentFolderId = item.parentFolderId,
-                                        parentFolderName = item.parentFolderName,
-                                        thumbnailLink = item.thumbnailLink,
-                                        isTrashedOrMissing = false
-                                    )
-                                )
-                            } else {
-                                item.previewText
-                            }
+                            val v2Meta = DriveEntryMetaV2(
+                                kind = DriveEntryKind.IMPORTED_FILE,
+                                parentFolderId = null,
+                                fileSizeBytes = item.fileSizeBytes,
+                                modifiedEpochMillis = item.updatedEpochMillis.takeIf { it > 0L },
+                                thumbnailLink = item.thumbnailLink
+                            )
                             val refNote = NoteItem(
                                 id = deterministicId,
                                 userId = currentUserId,
                                 title = item.title.take(200),
-                                content = contentVal,
+                                content = DriveMetaCodec.encode(v2Meta),
                                 pinned = false,
                                 colorKey = "IVORY",
                                 tags = listOf("Drive"),
@@ -2469,7 +1721,7 @@ class LinkPlanViewModel(
                 }
             }
             if (addedCount > 0) {
-                _snackbarMessage.value = "メモ・ファイルを${addedCount}件添付しました"
+                _snackbarMessage.value = "資料を${addedCount}件添付しました"
             }
         }
     }

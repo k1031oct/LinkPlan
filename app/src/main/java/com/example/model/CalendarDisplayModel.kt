@@ -305,6 +305,9 @@ class CalendarDisplayCache(
         val deduped = CalendarDomainLogic.deduplicateEvents(visible)
         val (workingLocations, regularEvents) = deduped.partition { it.isWorkingLocation }
         val linkIndexBundle = buildLinkedItemsIndexBundle(regularEvents, tasks, notes, places, links)
+        val homeVisibleNotes = notes.filter {
+            !DriveMetaCodec.isLegacyAutoSyncedDriveNote(it) && !DriveMetaCodec.isV2Folder(it)
+        }
 
         val built = CanonicalCalendarDataset(
             sourceHash = datasetKey.hashCode(),
@@ -315,7 +318,7 @@ class CalendarDisplayCache(
             attachedNoteIds = linkIndexBundle.attachedNoteIds,
             placesById = places.associateBy { it.id },
             tasks = tasks,
-            notes = notes,
+            notes = homeVisibleNotes,
             placesCount = places.size
         )
         cachedDatasetKey = datasetKey
@@ -1031,14 +1034,29 @@ class CalendarDisplayCache(
                 EntityType.NOTE -> {
                     val n = noteById[otherId]
                     if (n != null) {
-                        val isMissing = n.fileMeta?.isTrashedOrMissing == true
+                        val v2 = n.v2Meta
+                        val isLegacyAuto = DriveMetaCodec.isLegacyAutoSyncedDriveNote(n)
+                        val isBroken = when {
+                            v2 != null -> v2.isBrokenOrInaccessible
+                            isLegacyAuto -> true
+                            else -> n.fileMeta?.isTrashedOrMissing == true
+                        }
+                        val sub = when {
+                            v2?.isBrokenOrInaccessible == true ->
+                                "${DriveMetaCodec.accessStateLabel(v2.accessState) ?: "取得できません"}（添付解除できます）"
+                            isLegacyAuto ->
+                                "旧自動同期データ（対象外・添付解除できます）"
+                            isBroken ->
+                                "削除済み・取得不可（添付解除できます）"
+                            else -> n.plainPreviewText(60).ifBlank { n.noteFormat.displayLabel }
+                        }
                         LinkedItemSummary(
                             linkId = link.id,
                             entityType = EntityType.NOTE,
                             entityId = n.id,
-                            title = n.title,
-                            subtitle = if (isMissing) "削除済み・取得不可（添付解除できます）" else n.plainPreviewText(60).ifBlank { n.noteFormat.displayLabel },
-                            isBroken = isMissing
+                            title = n.title.ifBlank { "名称未設定ファイル" },
+                            subtitle = sub,
+                            isBroken = isBroken
                         )
                     } else {
                         LinkedItemSummary(

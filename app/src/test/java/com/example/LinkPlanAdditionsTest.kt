@@ -163,28 +163,33 @@ class LinkPlanAdditionsTest {
     fun noteCategorySwipe_clampsAtEndsWithoutWrappingAndPreservesSearchQuery() {
         assertEquals(NoteFilterCategory.DOCUMENT, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.ALL, 1))
         assertEquals(NoteFilterCategory.ALL, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.ALL, -1))
-        assertEquals(NoteFilterCategory.IMAGE, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.IMAGE, 1))
-        assertEquals(NoteFilterCategory.PDF, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.IMAGE, -1))
+        assertEquals(NoteFilterCategory.FILE, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.IMAGE, 1))
+        assertEquals(NoteFilterCategory.FILE, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.FILE, 1))
+        assertEquals(NoteFilterCategory.IMAGE, NoteDomainLogic.adjacentNoteCategory(NoteFilterCategory.FILE, -1))
 
-        val doc = NoteItem(id = "n1", title = "設計メモ", content = "設計詳細", gwsMimeType = NoteFormat.GOOGLE_DOC_MIME)
-        val pdf = NoteItem(id = "n2", title = "設計仕様書.pdf", content = "", gwsMimeType = NoteFormat.PDF_MIME)
-        val img = NoteItem(id = "n3", title = "設計図.png", content = "", gwsMimeType = "image/png")
+        val docMeta = com.example.model.DriveMetaCodec.encode(
+            com.example.model.DriveEntryMetaV2(kind = com.example.model.DriveEntryKind.MANAGED_FILE, parentFolderId = "root_1")
+        )
+        val doc = NoteItem(id = "n1", title = "設計メモ", content = docMeta, gwsFileId = "f1", gwsMimeType = NoteFormat.GOOGLE_DOC_MIME, syncSource = SyncSource.GWS_DRIVE.wireValue)
+        val pdf = NoteItem(id = "n2", title = "設計仕様書.pdf", content = docMeta, gwsFileId = "f2", gwsMimeType = NoteFormat.PDF_MIME, syncSource = SyncSource.GWS_DRIVE.wireValue)
+        val img = NoteItem(id = "n3", title = "設計図.png", content = docMeta, gwsFileId = "f3", gwsMimeType = "image/png", syncSource = SyncSource.GWS_DRIVE.wireValue)
+        val zip = NoteItem(id = "n4", title = "設計アーカイブ.zip", content = docMeta, gwsFileId = "f4", gwsMimeType = "application/zip", syncSource = SyncSource.GWS_DRIVE.wireValue)
 
-        val allMatch = DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            notes = listOf(doc, pdf, img),
-            remoteDriveFiles = emptyList(),
+        val allMatch = com.example.model.DriveScopedSearchLogic.searchKnownItems(
+            allNotes = listOf(doc, pdf, img, zip),
+            query = "設計",
             filterCategory = NoteFilterCategory.ALL,
-            searchQuery = "設計"
+            mode = com.example.model.NoteSearchScopeMode.FILENAME_ONLY
         )
-        assertEquals(3, allMatch.size)
+        assertEquals(4, allMatch.size)
 
-        val pdfMatchWithSameQuery = DriveDomainLogic.mergeAndFilterNotesAndDriveFiles(
-            notes = listOf(doc, pdf, img),
-            remoteDriveFiles = emptyList(),
+        val pdfMatchWithSameQuery = com.example.model.DriveScopedSearchLogic.searchKnownItems(
+            allNotes = listOf(doc, pdf, img, zip),
+            query = "設計",
             filterCategory = NoteFilterCategory.PDF,
-            searchQuery = "設計"
+            mode = com.example.model.NoteSearchScopeMode.FILENAME_ONLY
         )
-        assertEquals(listOf("n2"), pdfMatchWithSameQuery.map { it.gwsFileId ?: it.noteItem?.id })
+        assertEquals(listOf("n2"), pdfMatchWithSameQuery.map { it.note.id })
     }
 
     // --- 追加3: テーマモード分離＆5配色ライト/ダーク対応 ---
