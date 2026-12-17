@@ -3,13 +3,11 @@ package com.example.data.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.pdf.PdfDocument
 import android.media.ExifInterface
 import android.net.Uri
 import android.text.StaticLayout
@@ -40,6 +38,13 @@ object AndroidPdfGenerator {
         context: Context,
         pages: List<PhotoPdfPageDraft>,
         outputFile: File
+    ): Result<File> = generatePdfFromPhotos(context, pages, outputFile) { AndroidSdkPdfDocumentSession() }
+
+    internal suspend fun generatePdfFromPhotos(
+        context: Context,
+        pages: List<PhotoPdfPageDraft>,
+        outputFile: File,
+        documentFactory: () -> PdfDocumentSession
     ): Result<File> = withContext(Dispatchers.IO) {
         if (pages.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("PDFに含める写真が選択されていません。"))
@@ -48,7 +53,7 @@ object AndroidPdfGenerator {
         val parentDir = outputFile.parentFile ?: appContext.cacheDir
         parentDir.mkdirs()
         val tempFile = File(parentDir, "${outputFile.name}.tmp")
-        val pdfDocument = PdfDocument()
+        val pdfSession = documentFactory()
         val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
         try {
@@ -57,11 +62,9 @@ object AndroidPdfGenerator {
                 val bitmap = decodeOrientedBitmap(appContext, uri)
                     ?: throw IllegalArgumentException("写真「${draft.displayName}」を読み込めませんでした。")
                 try {
-                    val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, idx + 1).create()
-                    val page = pdfDocument.startPage(pageInfo)
+                    val page = pdfSession.startPage(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, idx + 1)
                     try {
-                        val canvas = page.canvas
-                        canvas.drawColor(Color.WHITE)
+                        page.drawColor(Color.WHITE)
                         val availW = PAGE_WIDTH_PT - MARGIN_PT * 2f
                         val availH = PAGE_HEIGHT_PT - MARGIN_PT * 2f
                         val scale = minOf(
@@ -73,16 +76,16 @@ object AndroidPdfGenerator {
                         val left = (PAGE_WIDTH_PT - drawnW) / 2f
                         val top = (PAGE_HEIGHT_PT - drawnH) / 2f
                         val destRect = RectF(left, top, left + drawnW, top + drawnH)
-                        canvas.drawBitmap(bitmap, null, destRect, drawPaint)
+                        page.drawBitmapFitted(bitmap, destRect, drawPaint)
                     } finally {
-                        pdfDocument.finishPage(page)
+                        pdfSession.finishPage(page)
                     }
                 } finally {
                     bitmap.recycle()
                 }
             }
 
-            tempFile.outputStream().use { out -> pdfDocument.writeTo(out) }
+            tempFile.outputStream().use { out -> pdfSession.writeTo(out) }
             if (outputFile.exists()) outputFile.delete()
             if (!tempFile.renameTo(outputFile)) {
                 tempFile.copyTo(outputFile, overwrite = true)
@@ -97,7 +100,7 @@ object AndroidPdfGenerator {
             runCatching { tempFile.delete() }
             Result.failure(e)
         } finally {
-            runCatching { pdfDocument.close() }
+            runCatching { pdfSession.close() }
         }
     }
 
@@ -106,33 +109,35 @@ object AndroidPdfGenerator {
         format: NoteFormat,
         loadedBody: String,
         outputFile: File
+    ): Result<File> = generatePdfFromNote(title, format, loadedBody, outputFile) { AndroidSdkPdfDocumentSession() }
+
+    internal suspend fun generatePdfFromNote(
+        title: String,
+        format: NoteFormat,
+        loadedBody: String,
+        outputFile: File,
+        documentFactory: () -> PdfDocumentSession
     ): Result<File> = withContext(Dispatchers.IO) {
         val parentDir = outputFile.parentFile
         parentDir?.mkdirs()
         val tempFile = File(parentDir, "${outputFile.name}.tmp")
-        val pdfDocument = PdfDocument()
+        val pdfSession = documentFactory()
 
         try {
             val blocks = PdfCreationLogic.extractPrintableBlocksFromNote(title, format, loadedBody)
             var pageNumber = 1
-            var currentPage = pdfDocument.startPage(
-                PdfDocument.PageInfo.Builder(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, pageNumber).create()
-            )
-            var canvas = currentPage.canvas
-            canvas.drawColor(Color.WHITE)
+            var currentPage = pdfSession.startPage(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, pageNumber)
+            currentPage.drawColor(Color.WHITE)
             var cursorY = MARGIN_PT
             val bottomLimit = PAGE_HEIGHT_PT - MARGIN_PT
             val contentWidth = (PAGE_WIDTH_PT - MARGIN_PT * 2f).toInt()
 
             fun ensureSpaceOrNextPage(requiredHeight: Float) {
                 if (cursorY + requiredHeight <= bottomLimit) return
-                pdfDocument.finishPage(currentPage)
+                pdfSession.finishPage(currentPage)
                 pageNumber++
-                currentPage = pdfDocument.startPage(
-                    PdfDocument.PageInfo.Builder(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, pageNumber).create()
-                )
-                canvas = currentPage.canvas
-                canvas.drawColor(Color.WHITE)
+                currentPage = pdfSession.startPage(PAGE_WIDTH_PT, PAGE_HEIGHT_PT, pageNumber)
+                currentPage.drawColor(Color.WHITE)
                 cursorY = MARGIN_PT
             }
 
@@ -162,7 +167,7 @@ object AndroidPdfGenerator {
                 for (i in 0 until layout.lineCount) {
                     ensureSpaceOrNextPage(lineHeight)
                     if (drawCodeBg) {
-                        canvas.drawRect(
+                        currentPage.drawRect(
                             leftX - 6f,
                             cursorY,
                             leftX + widthPx + 6f,
@@ -171,7 +176,7 @@ object AndroidPdfGenerator {
                         )
                     }
                     if (drawQuoteBar) {
-                        canvas.drawLine(
+                        currentPage.drawLine(
                             leftX - 10f,
                             cursorY + 2f,
                             leftX - 10f,
@@ -181,7 +186,7 @@ object AndroidPdfGenerator {
                     }
                     val lineSlice = text.substring(layout.getLineStart(i), layout.getLineEnd(i))
                         .trimEnd('\n')
-                    canvas.drawText(lineSlice, leftX, cursorY + baselineOffset, paint)
+                    currentPage.drawText(lineSlice, leftX, cursorY + baselineOffset, paint)
                     cursorY += lineHeight
                 }
             }
@@ -251,8 +256,8 @@ object AndroidPdfGenerator {
                 }
             }
 
-            pdfDocument.finishPage(currentPage)
-            tempFile.outputStream().use { out -> pdfDocument.writeTo(out) }
+            pdfSession.finishPage(currentPage)
+            tempFile.outputStream().use { out -> pdfSession.writeTo(out) }
             if (outputFile.exists()) outputFile.delete()
             if (!tempFile.renameTo(outputFile)) {
                 tempFile.copyTo(outputFile, overwrite = true)
@@ -267,7 +272,7 @@ object AndroidPdfGenerator {
             runCatching { tempFile.delete() }
             Result.failure(e)
         } finally {
-            runCatching { pdfDocument.close() }
+            runCatching { pdfSession.close() }
         }
     }
 

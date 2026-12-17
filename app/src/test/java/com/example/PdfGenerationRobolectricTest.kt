@@ -4,11 +4,13 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.pdf.PdfRenderer
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.pdf.AndroidPdfGenerator
+import com.example.data.pdf.PdfDocumentSession
+import com.example.data.pdf.PdfPageSession
 import com.example.model.NoteFormat
 import com.example.model.PdfCreationLogic
 import com.example.model.PhotoPdfPageDraft
@@ -21,6 +23,63 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.OutputStream
+
+private data class RecordedBitmapDraw(
+    val width: Int,
+    val height: Int,
+    val centerColor: Int
+)
+
+private class RecordedPdfPage(
+    val widthPt: Int,
+    val heightPt: Int,
+    val pageNumber: Int
+) : PdfPageSession {
+    var finished = false
+    val bitmaps = mutableListOf<RecordedBitmapDraw>()
+    val drawnTexts = mutableListOf<String>()
+
+    override fun drawColor(color: Int) = Unit
+
+    override fun drawBitmapFitted(bitmap: Bitmap, destRect: RectF, paint: Paint) {
+        val sampleColor = bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+        bitmaps += RecordedBitmapDraw(bitmap.width, bitmap.height, sampleColor)
+    }
+
+    override fun drawRect(left: Float, top: Float, right: Float, bottom: Float, paint: Paint) = Unit
+    override fun drawLine(startX: Float, startY: Float, stopX: Float, stopY: Float, paint: Paint) = Unit
+
+    override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+        drawnTexts += text
+    }
+}
+
+private class RecordingPdfDocumentSession : PdfDocumentSession {
+    val pages = mutableListOf<RecordedPdfPage>()
+    var writtenBytes = 0
+    var closed = false
+
+    override fun startPage(widthPt: Int, heightPt: Int, pageNumber: Int): PdfPageSession {
+        val page = RecordedPdfPage(widthPt, heightPt, pageNumber)
+        pages += page
+        return page
+    }
+
+    override fun finishPage(page: PdfPageSession) {
+        (page as RecordedPdfPage).finished = true
+    }
+
+    override fun writeTo(out: OutputStream) {
+        val payload = "%PDF-1.4\n% Recorded pages=${pages.size}\n%%EOF\n".toByteArray()
+        out.write(payload)
+        writtenBytes = payload.size
+    }
+
+    override fun close() {
+        closed = true
+    }
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -56,18 +115,24 @@ class PdfGenerationRobolectricTest {
             val reordered = PdfCreationLogic.movePage(initial, 2, 0)
             assertEquals(listOf("p3", "p1", "p2"), reordered.map { it.pageId })
 
-            val res = AndroidPdfGenerator.generatePdfFromPhotos(context, reordered, outFile)
-            assertTrue(res.isSuccess)
-            assertTrue(outFile.exists())
-            assertTrue(outFile.length() > 0L)
+            val session = RecordingPdfDocumentSession()
+            val res = AndroidPdfGenerator.generatePdfFromPhotos(context, reordered, outFile) { session }
+            assertTrue("Expected success but got ${res.exceptionOrNull()}", res.isSuccess)
+            assertTrue("Output PDF missing", outFile.exists())
+            assertTrue("Output PDF empty", outFile.length() > 0L)
+            assertTrue("Session not closed", session.closed)
 
-            val pfd = ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            pfd.use {
-                val renderer = PdfRenderer(it)
-                renderer.use { r ->
-                    assertEquals(3, r.pageCount)
-                }
-            }
+            assertEquals(3, session.pages.size)
+            assertTrue(session.pages.all { it.finished && it.widthPt == AndroidPdfGenerator.PAGE_WIDTH_PT && it.heightPt == AndroidPdfGenerator.PAGE_HEIGHT_PT })
+            // Assert exact reordered page order [p3 (140x200 BLUE), p1 (120x160 RED), p2 (180x120 GREEN)]
+            assertEquals(
+                listOf(
+                    RecordedBitmapDraw(140, 200, Color.BLUE),
+                    RecordedBitmapDraw(120, 160, Color.RED),
+                    RecordedBitmapDraw(180, 120, Color.GREEN)
+                ),
+                session.pages.map { it.bitmaps.single() }
+            )
         } finally {
             tempDir.deleteRecursively()
         }
@@ -86,10 +151,12 @@ class PdfGenerationRobolectricTest {
                 PhotoPdfPageDraft("p1", Uri.fromFile(f1).toString(), "valid.png"),
                 PhotoPdfPageDraft("p2", "file://${tempDir.absolutePath}/does_not_exist.png", "does_not_exist.png")
             )
-            val res = AndroidPdfGenerator.generatePdfFromPhotos(context, pages, outFile)
+            val session = RecordingPdfDocumentSession()
+            val res = AndroidPdfGenerator.generatePdfFromPhotos(context, pages, outFile) { session }
             assertTrue(res.isFailure)
             assertFalse(outFile.exists())
             assertFalse(tmpFile.exists())
+            assertTrue(session.closed)
         } finally {
             tempDir.deleteRecursively()
         }
@@ -108,12 +175,15 @@ class PdfGenerationRobolectricTest {
                 <p>確定版PDFの出力テスト本文です。</p>
                 <ul data-lp-checklist="true"><li data-checked="true">☑ 完了済み項目</li><li data-checked="false">☐ 未完了項目</li></ul>
             """.trimIndent()
-            val docRes = AndroidPdfGenerator.generatePdfFromNote("週間計画", NoteFormat.DOCUMENT, docHtml, docOut)
-            assertTrue(docRes.isSuccess)
-            assertTrue(docOut.exists() && docOut.length() > 0L)
-            ParcelFileDescriptor.open(docOut, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { r -> assertEquals(1, r.pageCount) }
-            }
+            val docSession = RecordingPdfDocumentSession()
+            val docRes = AndroidPdfGenerator.generatePdfFromNote("週間計画", NoteFormat.DOCUMENT, docHtml, docOut) { docSession }
+            assertTrue("Doc PDF failed: ${docRes.exceptionOrNull()}", docRes.isSuccess)
+            assertTrue("Doc PDF missing or empty", docOut.exists() && docOut.length() > 0L)
+            assertEquals(1, docSession.pages.size)
+            assertTrue(docSession.pages.single().finished)
+            val allDocText = docSession.pages.flatMap { it.drawnTexts }.joinToString("\n")
+            assertTrue("Expected title in PDF text: $allDocText", allDocText.contains("週間計画"))
+            assertTrue("Expected checked item in PDF text: $allDocText", allDocText.contains("[✓]"))
 
             val longMd = buildString {
                 append("# 大容量設計メモサンプル\n\n")
@@ -121,12 +191,12 @@ class PdfGenerationRobolectricTest {
                     append("- セクション ${idx + 1}: サンプルの仕様説明テキストです。改ページ処理を確認します。\n")
                 }
             }
-            val mdRes = AndroidPdfGenerator.generatePdfFromNote("大容量設計メモ", NoteFormat.MARKDOWN, longMd, mdOut)
-            assertTrue(mdRes.isSuccess)
-            assertTrue(mdOut.exists() && mdOut.length() > 0L)
-            ParcelFileDescriptor.open(mdOut, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { r -> assertTrue("Expected >= 2 pages, got ${r.pageCount}", r.pageCount >= 2) }
-            }
+            val mdSession = RecordingPdfDocumentSession()
+            val mdRes = AndroidPdfGenerator.generatePdfFromNote("大容量設計メモ", NoteFormat.MARKDOWN, longMd, mdOut) { mdSession }
+            assertTrue("Markdown PDF failed: ${mdRes.exceptionOrNull()}", mdRes.isSuccess)
+            assertTrue("Markdown PDF missing or empty", mdOut.exists() && mdOut.length() > 0L)
+            assertTrue("Expected >= 2 pages, got ${mdSession.pages.size}", mdSession.pages.size >= 2)
+            assertTrue(mdSession.pages.all { it.finished && it.drawnTexts.isNotEmpty() })
         } finally {
             tempDir.deleteRecursively()
         }

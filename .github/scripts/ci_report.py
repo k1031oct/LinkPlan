@@ -42,8 +42,10 @@ def summarize_junit_reports(report_dir: pathlib.Path) -> tuple[int, int, int, in
                 cls = tc.attrib.get("classname", "").rsplit(".", 1)[-1]
                 name = tc.attrib.get("name", "")
                 msg = (fail_node.attrib.get("message") or fail_node.text or "").strip()
-                first_lines = " | ".join(line.strip() for line in msg.splitlines()[:3] if line.strip())
-                failed_cases.append(f"{cls}.{name}: {first_lines[:300]}")
+                body_text = (fail_node.text or "").strip()
+                app_lines = [line.strip() for line in body_text.splitlines() if "com.example." in line][:3]
+                summary_parts = [line.strip() for line in msg.splitlines()[:2] if line.strip()] + app_lines
+                failed_cases.append(f"{cls}.{name}: " + " | ".join(summary_parts)[:380])
     return tests, failures, errors, skipped, failed_cases, suite_summaries
 
 

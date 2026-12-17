@@ -224,8 +224,8 @@ class DriveFileFoldersTest {
         assertEquals(NoteFormat.IMAGE, NoteFormat.fromMimeType("image/png", "diagram.png"))
         assertEquals(NoteFormat.FILE, NoteFormat.fromMimeType("application/zip", "archive.zip"))
 
-        val f1 = fileNote("d1", "f1", "memo.md", NoteFormat.MARKDOWN_MIME, parentId = "fld_work")
-        val f2 = fileNote("d2", "f2", "archive.zip", "application/zip", parentId = "fld_work")
+        val f1 = fileNote("d1", "f1", "memo.md", NoteFormat.MARKDOWN_MIME, parentId = "fld_work", modifiedMs = 1_760_000_002_000L)
+        val f2 = fileNote("d2", "f2", "archive.zip", "application/zip", parentId = "fld_work", modifiedMs = 1_760_000_001_000L)
         assertEquals(listOf("d1", "d2"), DriveFolderTreeLogic.listDirectChildren("fld_work", listOf(f1, f2), NoteFilterCategory.ALL).files.map { it.id })
         assertEquals(listOf("d2"), DriveFolderTreeLogic.listDirectChildren("fld_work", listOf(f1, f2), NoteFilterCategory.FILE).files.map { it.id })
     }
