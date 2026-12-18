@@ -3,6 +3,7 @@
 - **実施日**: 2026-12-18
 - **作業ブランチ**: `production/home-next-swipe`（`main` へ直接 push なし）
 - **起点ベース**: `main` (`bd821973551819f6c8d5f54bc179da37e27b1bc9` / `bd82197`, Phase 2 統合済み)
+- **検証済みコードコミット**: `db64e3224c30840e2d6969d98367352c95261e1f` (`db64e32`)
 - **範囲外（未変更）**: 課金 SDK・機能ゲート、パッケージ名 (`applicationId`) 変更、署名鍵・Firebase／GCP／OAuth／Play Console 設定変更、OAuth スコープ変更、家族共有、他画面（ホームの日付スワイプ・カレンダー画面・添付シート）のスワイプ仕様。
 
 ---
@@ -41,9 +42,17 @@
 
 ## 2. 単体テスト・デバッグビルド結果（`./gradlew testDebugUnitTest assembleDebug`）
 
-> 本リモート VM からは Gradle / Maven リポジトリへ直接通信できないため、GitHub Actions（JDK 21 / Android SDK `36.1`、秘密情報なし・`.env.example` 使用）で `./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace --console=plain` を実測する（CI 実行後に実測 Run ID・全件数を確定記載する）。
+本リモート VM からは Gradle / Maven リポジトリへ直接通信できないため、GitHub Actions（JDK 21 / Android SDK `36.1`、秘密情報なし・`.env.example` 使用）上で `./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace --console=plain` を実測した。
 
-### 追加した架空データテスト
+- **コード検証 CI Run**: [GitHub Actions Run #50208883906](https://github.com/k1031oct/LinkPlan/actions/runs/50208883906)（コミット `db64e32`, 所要時間 3m10s, **success**）
+- **デバッグ APK 生成**: `app-debug.apk`（**28,739,052 bytes**）ビルド成功
+- **Secrets `.env` 優先順位検証**: `PASS: .env.example used without .env; temporary non-secret .env overrode merged debug manifest`
+- **単体テスト＋Robolectric テスト実測**: **90 件実行 / 90 件合格 / 0 件失敗 / 0 件エラー / 0 件スキップ**（架空データのみ）
+  - `HomeHighlightAndMemoSwipeTest`（新規追加）: **6 件**
+  - `NotesSwipeRobolectricTest`（新規追加・Robolectric SDK 36 Compose UI）: **1 件**
+  - 既存＋Phase 2 スイート: `CalendarPerfAndSyncDiffTest` (**15**), `LinkPlanDomainLogicTest` (**12**), `GwsStartupSyncCoordinatorTest` (**10**), `LinkPlanAdditionsTest` (**10**), `HomeTimelineAndHtmlEntityTest` (**9**), `DriveMediaDomainLogicTest` (**8**), `DriveFileFoldersTest` (**7**), `DriveReviewFixesTest` (**7**), `PdfGenerationRobolectricTest` (**3**), `ExampleRobolectricTest` (**1**), `ExampleUnitTest` (**1**)
+
+### 追加した架空データテストの内訳
 
 1. [`HomeHighlightAndMemoSwipeTest.kt`](file:///home/antigravity/k1031oct/LinkPlan/app/src/test/java/com/example/HomeHighlightAndMemoSwipeTest.kt)（純粋 JVM 単体テスト・架空データのみ）:
    - 実行中あり × 次の予定が今日（過去・実行中・次の 1 件・後続・明日を同時判定）
