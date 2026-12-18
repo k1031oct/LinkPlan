@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
@@ -107,9 +108,13 @@ fun NotesScreen(
         )
     }
     val siblingFolderNames = remember(directoryListing.subfolders) { directoryListing.subfolders.map { it.title } }
+    val listState = rememberLazyListState()
 
     LazyColumn(
-        modifier = modifier.fillMaxSize().testTag("notes_screen_list"),
+        state = listState,
+        modifier = modifier.fillMaxSize()
+            .notesDetectionListHorizontalSwipe(listState, workspaceState.filterCategory, onSelectCategory = onFilterCategoryChange)
+            .testTag("notes_screen_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

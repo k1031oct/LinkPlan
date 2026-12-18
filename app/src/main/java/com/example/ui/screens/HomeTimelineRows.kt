@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.HomeNoteDisplayModel
 import com.example.model.HomeTaskDisplayModel
+import com.example.model.HomeTimedEventHighlight
 import com.example.model.HomeTimelineDayGroup
 import com.example.model.HomeTimelineRowModel
 import com.example.model.LinkedItemSummary
@@ -48,7 +49,7 @@ import com.example.model.ScheduleEvent
 import com.example.model.TaskItem
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.LocalLinkPlanColors
-import com.example.ui.theme.adjustCalendarColorForSurface
+import com.example.ui.theme.resolveHomeEventRowPalette
 
 @Composable
 internal fun HomeTimelineDayHeader(
@@ -116,22 +117,21 @@ internal fun HomeTimelineEventRow(
 ) {
     val colors = LocalLinkPlanColors.current
     val isDark = LocalIsDarkTheme.current
-    val accent = adjustCalendarColorForSurface(
-        hex = row.calendarColorHex,
+    val palette = resolveHomeEventRowPalette(
+        highlight = row.timedHighlight,
+        isAllDay = row.isAllDay,
+        calendarColorHex = row.calendarColorHex,
         isDark = isDark,
-        fallback = colors.calendarAccent
+        colorScheme = MaterialTheme.colorScheme,
+        semanticColors = colors
     )
-    val rowBg = if (row.isAllDay) {
-        accent.copy(alpha = if (isDark) 0.16f else 0.10f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
+    val isHighlighted = row.timedHighlight != HomeTimedEventHighlight.NONE
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .background(rowBg, RectangleShape)
+            .background(palette.containerColor, RectangleShape)
             .clickable { onEventClick(row.event) }
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("hub_event_card_${row.event.id}"),
@@ -140,15 +140,15 @@ internal fun HomeTimelineEventRow(
     ) {
         Box(
             modifier = Modifier
-                .width(3.dp)
-                .height(22.dp)
-                .background(accent)
+                .width(palette.indicatorBarWidthDp.dp)
+                .height(if (isHighlighted) 24.dp else 22.dp)
+                .background(palette.indicatorBarColor)
         )
         Text(
             text = row.timeLabel,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
+            fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
+            color = palette.timeTextColor,
             maxLines = 1,
             modifier = Modifier.width(68.dp)
         )
@@ -156,17 +156,39 @@ internal fun HomeTimelineEventRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(
-                text = row.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                palette.statusBadgeLabel?.let { badgeLabel ->
+                    Box(
+                        modifier = Modifier
+                            .background(palette.statusBadgeContainerColor, RectangleShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.statusBadgeContentColor,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(
+                    text = row.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.SemiBold,
+                    color = palette.titleTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
             InlineAttachmentCaption(
                 text = row.inlineAttachmentText,
                 target = row.primaryLinkedTarget,
+                contentColor = palette.attachmentTextColor,
                 onAttachmentClick = onAttachmentClick
             )
         }
@@ -269,7 +291,8 @@ internal fun HomeTimelineTaskRow(
 private fun InlineAttachmentCaption(
     text: String?,
     target: LinkedItemSummary?,
-    onAttachmentClick: (LinkedItemSummary) -> Unit
+    onAttachmentClick: (LinkedItemSummary) -> Unit,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     if (text.isNullOrBlank()) return
     val baseModifier = if (target != null) {
@@ -286,13 +309,13 @@ private fun InlineAttachmentCaption(
         Icon(
             imageVector = Icons.Filled.AttachFile,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = contentColor,
             modifier = Modifier.size(11.dp)
         )
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
