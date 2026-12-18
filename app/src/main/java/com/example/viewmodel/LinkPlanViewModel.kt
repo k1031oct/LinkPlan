@@ -410,6 +410,8 @@ class LinkPlanViewModel(
     )
     val homeAnchorDateMillis: StateFlow<Long> = _homeAnchorDateMillis.asStateFlow()
 
+    private val _homeClockMinuteBucket = MutableStateFlow(System.currentTimeMillis() / 60_000L)
+
     private val calendarColorsByIdFlow: StateFlow<Map<String, String>> = _calendars
         .map { list ->
             list.mapNotNull { cal ->
@@ -511,12 +513,14 @@ class LinkPlanViewModel(
         canonicalCalendarDataset,
         calendarColorsByIdFlow,
         _holidaysByDate,
-        _homeAnchorDateMillis
-    ) { dataset, calColors, holidays, anchorMillis ->
+        _homeAnchorDateMillis,
+        _homeClockMinuteBucket
+    ) { dataset, calColors, holidays, anchorMillis, clockBucket ->
         calendarDisplayCache.buildHomeHubModel(
             dataset = dataset,
             calendarColorsById = calColors,
             holidaysByDate = holidays,
+            nowMillis = maxOf(System.currentTimeMillis(), clockBucket * 60_000L),
             anchorDateMillis = anchorMillis
         )
     }
@@ -558,7 +562,13 @@ class LinkPlanViewModel(
     }
 
     fun resetHomeAnchorDateToToday() {
-        _homeAnchorDateMillis.value = CalendarDomainLogic.startOfDayMillis(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        _homeClockMinuteBucket.value = now / 60_000L
+        _homeAnchorDateMillis.value = CalendarDomainLogic.startOfDayMillis(now)
+    }
+
+    fun refreshHomeClock(nowMillis: Long = System.currentTimeMillis()) {
+        _homeClockMinuteBucket.value = nowMillis / 60_000L
     }
 
     fun setCalendarViewMode(mode: CalendarViewMode) {

@@ -14,6 +14,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.model.AppThemeId
+import com.example.model.HomeTimedEventHighlight
 import com.example.model.ThemeMode
 import kotlin.math.abs
 import kotlin.math.max
@@ -680,6 +681,77 @@ fun adjustCalendarColorForSurface(
         blue = (bp + m).coerceIn(0f, 1f),
         alpha = 1f
     )
+}
+
+@Immutable
+data class HomeEventRowVisualPalette(
+    val containerColor: Color,
+    val indicatorBarColor: Color,
+    val indicatorBarWidthDp: Int,
+    val timeTextColor: Color,
+    val titleTextColor: Color,
+    val attachmentTextColor: Color,
+    val statusBadgeLabel: String?,
+    val statusBadgeContainerColor: Color,
+    val statusBadgeContentColor: Color
+)
+
+/**
+ * Derives borderless rectangular row colors for Home timed events from existing theme tokens so
+ * `ONGOING`, `NEXT_UPCOMING`, and default/all-day rows stay distinct across all 5 themes × Light/Dark.
+ */
+fun resolveHomeEventRowPalette(
+    highlight: HomeTimedEventHighlight,
+    isAllDay: Boolean,
+    calendarColorHex: String?,
+    isDark: Boolean,
+    colorScheme: ColorScheme,
+    semanticColors: LinkPlanColors
+): HomeEventRowVisualPalette = when (highlight) {
+    HomeTimedEventHighlight.NEXT_UPCOMING -> HomeEventRowVisualPalette(
+        containerColor = colorScheme.primary,
+        indicatorBarColor = colorScheme.onPrimary,
+        indicatorBarWidthDp = 4,
+        timeTextColor = colorScheme.onPrimary,
+        titleTextColor = colorScheme.onPrimary,
+        attachmentTextColor = colorScheme.onPrimary.copy(alpha = 0.86f),
+        statusBadgeLabel = "次",
+        statusBadgeContainerColor = colorScheme.primaryContainer,
+        statusBadgeContentColor = colorScheme.onPrimaryContainer
+    )
+    HomeTimedEventHighlight.ONGOING -> HomeEventRowVisualPalette(
+        containerColor = colorScheme.secondaryContainer,
+        indicatorBarColor = colorScheme.secondary,
+        indicatorBarWidthDp = 4,
+        timeTextColor = colorScheme.onSecondaryContainer,
+        titleTextColor = colorScheme.onSecondaryContainer,
+        attachmentTextColor = colorScheme.onSecondaryContainer.copy(alpha = 0.82f),
+        statusBadgeLabel = "実行中",
+        statusBadgeContainerColor = colorScheme.secondary,
+        statusBadgeContentColor = colorScheme.onSecondary
+    )
+    HomeTimedEventHighlight.NONE -> {
+        val accent = adjustCalendarColorForSurface(
+            hex = calendarColorHex,
+            isDark = isDark,
+            fallback = semanticColors.calendarAccent
+        )
+        HomeEventRowVisualPalette(
+            containerColor = if (isAllDay) {
+                accent.copy(alpha = if (isDark) 0.16f else 0.10f)
+            } else {
+                colorScheme.surface
+            },
+            indicatorBarColor = accent,
+            indicatorBarWidthDp = 3,
+            timeTextColor = accent,
+            titleTextColor = colorScheme.onSurface,
+            attachmentTextColor = colorScheme.onSurfaceVariant,
+            statusBadgeLabel = null,
+            statusBadgeContainerColor = Color.Transparent,
+            statusBadgeContentColor = Color.Transparent
+        )
+    }
 }
 
 @Composable

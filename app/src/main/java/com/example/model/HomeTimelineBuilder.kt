@@ -39,7 +39,8 @@ sealed interface HomeTimelineRowModel {
         val isAllDay: Boolean,
         val isMultiDay: Boolean,
         override val inlineAttachmentText: String? = null,
-        override val primaryLinkedTarget: LinkedItemSummary? = null
+        override val primaryLinkedTarget: LinkedItemSummary? = null,
+        val timedHighlight: HomeTimedEventHighlight = HomeTimedEventHighlight.NONE
     ) : HomeTimelineRowModel
 
     @Immutable
@@ -304,6 +305,7 @@ object HomeTimelineBuilder {
             nextEventLabel = topNextEventLabel
         )
 
+        val eventHighlights = HomeEventHighlightLogic.resolve(dataset.visibleDedupedEvents, nowMillis)
         val timelineTaskIds = HashSet<String>()
         val anchorGroup = buildDayGroup(
             dayKey = stableDayKey(anchorDayStart),
@@ -318,6 +320,7 @@ object HomeTimelineBuilder {
             subtasksCountByParent = subtasksCountByParent,
             dataset = dataset,
             calendarColorsById = calendarColorsById,
+            eventHighlights = eventHighlights,
             timeFmt = timeFmt,
             tz = tz,
             recordedTaskIds = timelineTaskIds
@@ -335,6 +338,7 @@ object HomeTimelineBuilder {
             subtasksCountByParent = subtasksCountByParent,
             dataset = dataset,
             calendarColorsById = calendarColorsById,
+            eventHighlights = eventHighlights,
             timeFmt = timeFmt,
             tz = tz,
             recordedTaskIds = timelineTaskIds
@@ -482,6 +486,7 @@ object HomeTimelineBuilder {
         subtasksCountByParent: Map<String, Pair<Int, Int>>,
         dataset: CanonicalCalendarDataset,
         calendarColorsById: Map<String, String>,
+        eventHighlights: TimedEventHighlightSet,
         timeFmt: SimpleDateFormat,
         tz: TimeZone,
         recordedTaskIds: MutableSet<String>
@@ -533,6 +538,11 @@ object HomeTimelineBuilder {
                 effStart < dayStartMillis -> "〜${timeFmt.format(Date(effEnd))}"
                 else -> "${timeFmt.format(Date(evt.startEpochMillis))}–${timeFmt.format(Date(evt.endEpochMillis))}"
             }
+            val highlight = when {
+                evt.id in eventHighlights.ongoingEventIds -> HomeTimedEventHighlight.ONGOING
+                evt.id == eventHighlights.nextUpcomingEventId && effStart >= dayStartMillis -> HomeTimedEventHighlight.NEXT_UPCOMING
+                else -> HomeTimedEventHighlight.NONE
+            }
             val (attText, primaryLink) = buildEventInlineAttachment(evt, dataset)
             timedRows += HomeTimelineRowModel.EventRow(
                 stableKey = "${dayKey}_evt_tm_${evt.id}",
@@ -544,7 +554,8 @@ object HomeTimelineBuilder {
                 isAllDay = false,
                 isMultiDay = isMulti,
                 inlineAttachmentText = attText,
-                primaryLinkedTarget = primaryLink
+                primaryLinkedTarget = primaryLink,
+                timedHighlight = highlight
             )
         }
         for (task in timedTaskList) {
